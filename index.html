@@ -5,6 +5,217 @@
 <script>if(window.pdfjsLib)pdfjsLib.GlobalWorkerOptions.workerSrc="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";</script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.26.9/babel.min.js"></script>
+<script>
+/* ADV: 建物の前提による除外・論点単位の集約・図面間不一致・並び順（API呼び出しなし／純関数） */
+(function(root){
+"use strict";
+var T=function(label,ids,o){o=o||{};return {label:label,ids:ids,cross:!!o.cross,chouki:!!o.chouki};};
+// 論点（同じ論点の指摘は1件にまとめる）。chouki=長期優良住宅の認定基準に直結する論点
+var TOPICS={
+ sash:T("サッシ上端高さ（FL+2000基準）の統一",["p12","r15","kg04"],{cross:true}),
+ bouka_kaikou:T("延焼部分の開口部の防火設備",["r13","kg02"]),
+ bouka_gaiheki:T("延焼部分の外壁・軒裏の防火仕様",["r14","k08","r03"]),
+ saikou_mado:T("採光に用いる窓の明示（窓記号・サイズ）",["r12","kg03","p04","tn03"]),
+ saikou_keisan:T("採光計算（補正係数・有効面積・水平距離D）",["lv01","lv02","lv03","lv04","lv05","lv07","lv13","r08"]),
+ menseki:T("面積（居住面積・延べ面積・各階床面積）",["ch06","q03","q04","w01","p02"],{cross:true,chouki:true}),
+ yukashita:T("床下空間の有効高さ（330mm以上）",["ch03","d03"],{cross:true,chouki:true}),
+ rekka:T("劣化対策（基礎高さ・外壁通気・防湿・床下換気）",["ch02","k07","k05","d09","b03"],{cross:true,chouki:true}),
+ taishin:T("耐震性（壁量・耐力壁・接合部）",["ch01","p05","w02","w03","w04","w05","w06","k03"],{cross:true,chouki:true}),
+ ijikanri:T("維持管理・更新の容易性（給排水・給湯・ガス管）",["ch04","b04"],{chouki:true}),
+ shoene:T("省エネ（断熱等性能等級5・一次エネルギー等級6）",["ch05","ch08","e01","e02","e03","e04","d08","k06"],{cross:true,chouki:true}),
+ hozen:T("維持保全計画",["ch07"],{chouki:true}),
+ saigai:T("災害配慮（土砂災害・がけ・盛土の区域）",["ch09","L03","L04"],{chouki:true}),
+ kankyo:T("居住環境（地区計画・景観計画・建築協定等）",["ch10"],{chouki:true}),
+ gake_doyome:T("がけ・擁壁・ブロック塀・高低差",["h13","h14","h16","h19","L01","lv12"]),
+ shasen:T("斜線制限・高さ制限",["h06","h10","r06","r04","lv09","lv10"]),
+ haisui:T("排水経路（雨水・汚水）",["h07","h17","h18"]),
+ kaidan:T("階段",["p06","d07"]),
+ naisou:T("内装制限",["p09","tn01"])
+};
+var TOPIC_OF={};
+Object.keys(TOPICS).forEach(function(k){TOPICS[k].ids.forEach(function(id){TOPIC_OF[id]=k;});});
+function topicOf(id){return TOPIC_OF[id]||id;}
+function topicLabel(id,fallback){var t=TOPICS[topicOf(id)];return t?t.label:(fallback||id);}
+
+// 長期優良住宅の基準名（根拠表示用。原文での最終確認は人が行う）
+var CH_BASIS={
+ ch01:"長期優良住宅 技術的審査基準（耐震性）／品確法 評価方法基準 耐震等級",
+ ch02:"長期優良住宅 技術的審査基準（劣化対策等級3）",
+ ch03:"長期優良住宅 技術的審査基準（劣化対策：床下空間の有効高さ）",
+ ch04:"長期優良住宅 技術的審査基準（維持管理対策等級3・専用配管）",
+ ch05:"長期優良住宅 技術的審査基準（断熱等性能等級5）",
+ ch08:"長期優良住宅 技術的審査基準（一次エネルギー消費量等級6）",
+ ch06:"長期優良住宅法施行規則（住戸面積：一戸建て75㎡以上・1階の床面積40㎡以上）",
+ ch07:"長期優良住宅法 維持保全計画（点検の時期・方法・内容）",
+ ch09:"長期優良住宅法 災害配慮（災害危険区域等）",
+ ch10:"長期優良住宅法 居住環境への配慮（地区計画・景観計画等）"
+};
+
+function num(v){var n=parseFloat(String(v==null?"":v).replace(/[,，]/g,""));return isFinite(n)?n:null;}
+function normFire(s){
+ s=String(s||"");
+ if(!s)return "";
+ if(/準防火/.test(s))return "準防火地域";
+ if(/22\s*条|二十二条|法22/.test(s))return "法22条区域";
+ if(/防火地域/.test(s))return "防火地域";
+ if(/指定なし|無指定|指定無/.test(s))return "指定なし（無指定）";
+ return "";
+}
+function normFloors(v){var s=String(v==null?"":v);var m=s.match(/[1-9]/);if(/平屋/.test(s))return "1";return m?m[0]:"";}
+function normUse(s){s=String(s||"");if(!s)return "";if(/戸建|一戸建|専用住宅|住宅（戸建|注文住宅/.test(s))return "戸建住宅";if(/共同|長屋|アパート|マンション/.test(s))return "共同住宅";if(/店舗|診療|医院|歯科|事務所|施設|非住宅|テナント|クリニック/.test(s))return "非住宅";if(/住宅/.test(s))return "戸建住宅";return "";}
+function normStruct(s){s=String(s||"");if(/木/.test(s))return "木造";if(/鉄骨|S造/.test(s))return "鉄骨造";if(/RC|鉄筋|コンクリート/.test(s))return "RC造";return "";}
+function normPremise(o){o=o||{};return {floors:normFloors(o.floors),use:normUse(o.use),area:num(o.area)==null?"":String(num(o.area)),struct:normStruct(o.struct),fire:normFire(o.fire_raw||o.fire),city:String(o.city||"").trim().slice(0,20),youto:String(o.youto||"").trim()};}
+function premiseFilled(p){p=p||{};return !!(p.floors&&p.use&&p.fire);}
+
+var LOWRISE=/低層住居|田園住居/,MIDRISE=/中高層住居/;
+function na(r){return {kind:"na",reason:r};}
+function ref(r){return {kind:"ref",reason:r};}
+var isSouthCity=function(p){return !!p.city&&p.city.indexOf("北九州")>=0;};
+var NOT_KITA=function(p){return p.city&&!isSouthCity(p);};
+var RULES={
+ p06:function(p){return p.floors==="1"?na("平屋建てのため階段なし"):null;},
+ d07:function(p){return p.floors==="1"?na("平屋建てのため階段なし"):null;},
+ p08:function(p){return(p.floors&&+p.floors<=2&&p.use==="戸建住宅"&&p.struct!=="RC造"&&!(num(p.area)>1000))?na("2階建以下の戸建住宅は防火区画（令112条）の対象外"):null;},
+ p09:function(p){return(p.use==="戸建住宅"&&p.floors==="1")?na("平屋の戸建住宅は火気使用室が最上階にあり内装制限の対象外（令128条の4。原文は要確認）"):null;},
+ tn01:function(p){return(p.use==="戸建住宅"&&p.floors==="1")?na("平屋の戸建住宅は火気使用室が最上階にあり内装制限の対象外（令128条の4。原文は要確認）"):null;},
+ p11:function(p){return p.use==="戸建住宅"?na("戸建住宅は法的義務なし。戸建の長期優良住宅認定にも高齢者等配慮の基準はない"):null;},
+ L05:function(p){return p.use==="戸建住宅"?na("戸建住宅は福祉のまちづくり条例（非住宅用途）の対象外"):null;},
+ L02:function(p){if(NOT_KITA(p))return na("北九州市の要綱のため、所在市が異なる場合は対象外");return(p.floors&&+p.floors<=2)?na("2階建以下の戸建は中高層建築物の手続き対象外（高さ10m以下の前提）"):null;},
+ h16:function(p){return NOT_KITA(p)?na("北九州市の運用基準のため、所在市が異なる場合は対象外"):null;},
+ r13:function(p){return(p.fire==="法22条区域"||p.fire==="指定なし（無指定）")?na("防火設備の義務（法64条）は防火地域・準防火地域のみ。防火の区分が「"+p.fire+"」のため対象外"):null;},
+ kg02:function(p){return(p.fire==="法22条区域"||p.fire==="指定なし（無指定）")?na("防火設備の義務（法64条）は防火地域・準防火地域のみ。防火の区分が「"+p.fire+"」のため対象外"):null;},
+ r14:function(p){if(p.fire==="指定なし（無指定）")return na("防火の指定がないため法61・62条の対象外");if(p.fire==="法22条区域")return ref("法61・62条は適用外。法22条・23条（屋根の不燃化・木造外壁の延焼部分の準防火性能）の確認に限る");return null;},
+ k08:function(p){if(p.fire==="指定なし（無指定）")return na("防火の指定がないため法61・62条の対象外");if(p.fire==="法22条区域")return ref("法61・62条は適用外。法22条・23条（屋根の不燃化・木造外壁の延焼部分の準防火性能）の確認に限る");return null;},
+ r03:function(p){return p.fire==="指定なし（無指定）"?ref("防火の指定がなく軒裏の防火仕様は義務ではない（延焼部分の考え方の確認のみ）"):null;},
+ lv09:function(p){if(p.youto&&!(LOWRISE.test(p.youto)||MIDRISE.test(p.youto)))return na("北側斜線は低層・中高層住居系の用途地域のみ。用途地域が「"+p.youto+"」のため対象外");if(p.floors==="1")return ref("平屋は高さが低く北側斜線に抵触する可能性は低い。低層・中高層住居系の場合に参考確認");return null;},
+ lv11:function(p){return(p.youto&&!LOWRISE.test(p.youto))?na("外壁後退（法54条）は低層住居専用地域のみ。用途地域が「"+p.youto+"」のため対象外"):null;}
+};
+function evalRule(id,p){var f=RULES[id];if(!f)return null;try{return f(p||{});}catch(e){return null;}}
+function isNa(id,p){var r=evalRule(id,p);return !!(r&&r.kind==="na");}
+
+// 「その図面では確かめられなかった」だけの要確認（他の図面で確認できていれば不一致とは扱わない）
+var UNVERIFIED=/確認不可|確認できない|読み取れ|判読|記載なし|記載がない|照合が必要|との照合|別途|この図面では|対象外|不明/;
+var FIXVERB=/書き足|追記|記載する|明記|直す|修正|訂正|変更する|追加する|表記|注記/;
+
+function ngWorse(a,b){var o={ng:0,warn:1,ok:2};return (o[a]!=null?o[a]:3)-(o[b]!=null?o[b]:3);}
+
+function askWho(text){
+ var t=String(text||"");
+ if(/審査機関|建築審査課|市に確認|区域.*確認|防災情報|指定確認検査/.test(t))return "所在市の建築審査課／確認審査機関";
+ if(/構造|耐力壁|壁量|N値/.test(t))return "構造担当（壁量計算の作成者）";
+ if(/設備|換気|給排水|電気/.test(t))return "設備担当・設備業者";
+ if(/プレカット/.test(t))return "プレカット業者";
+ if(/施主|お客様/.test(t))return "施主（お客様）";
+ if(/断熱|UA|省エネ|計算書/.test(t))return "計算書の作成者（省エネ計算担当）";
+ return "図面の作成者（設計担当）";
+}
+
+function areaFacts(dws){
+ var found={};
+ dws.forEach(function(d){var kv=(d.res&&d.res.key_facts&&d.res.key_facts.key_values)||[];kv.forEach(function(s){
+  var re=/(延べ?床?面積|延床面積|敷地面積)[^0-9]{0,8}([0-9]+(?:\.[0-9]+)?)/g,m;
+  while((m=re.exec(String(s)))){var k=m[1].replace("延べ床面積","延べ面積").replace("延床面積","延べ面積");var v=parseFloat(m[2]);if(!found[k])found[k]=[];found[k].push({v:v,dw:d.name});}
+ });});
+ var out=[];
+ Object.keys(found).forEach(function(k){var vs=found[k];var uniq={};vs.forEach(function(x){uniq[x.v.toFixed(2)]=(uniq[x.v.toFixed(2)]||[]).concat(x.dw);});var keys=Object.keys(uniq);if(keys.length>1)out.push({label:k,values:keys.map(function(v){return v+"㎡（"+uniq[v].filter(function(x,i,a){return a.indexOf(x)===i;}).join("・")+"）";}),dws:vs.map(function(x){return x.dw;}).filter(function(x,i,a){return a.indexOf(x)===i;})});});
+ return out;
+}
+
+/* consolidate: dws=[{id,name,type,res:{items,key_facts}}], prem=siteCond, mode="kakunin"|"chouki", DW/CH=定義 */
+function consolidate(dws,prem,mode,DW,CH){
+ prem=prem||{};DW=DW||[];CH=CH||[];
+ var defs={};DW.forEach(function(d){(d.checks||[]).forEach(function(c){defs[c.id]=c;});});CH.forEach(function(c){defs[c.id]=c;});
+ var entries=[],excluded=[],naByAi=0;
+ (dws||[]).forEach(function(d){if(!d.res||!d.res.items)return;d.res.items.forEach(function(it){
+  if(!it||!it.id)return;
+  var r=evalRule(it.id,prem);
+  if(it.status==="na"){naByAi++;return;}
+  if(r&&r.kind==="na"){excluded.push({id:it.id,tx:(defs[it.id]||{}).tx||it.id,reason:r.reason,dwName:d.name,aiStatus:it.status});return;}
+  entries.push({id:it.id,topic:topicOf(it.id),dwId:d.id,dwName:d.name,dwType:d.type,status:it.status,detail:it.detail||"",action:it.action||"",law:(defs[it.id]||{}).law||"",law_note:it.law_note||"",tx:(defs[it.id]||{}).tx||it.id,location:it.location||"",confidence:(typeof it.confidence==="number"?it.confidence:null),ref:r&&r.kind==="ref"?r.reason:null});
+ });});
+ var by={};entries.forEach(function(e){(by[e.topic]=by[e.topic]||[]).push(e);});
+ var groups=[];
+ Object.keys(by).forEach(function(tk){
+  var es=by[tk],T=TOPICS[tk];
+  var oks=es.filter(function(e){return e.status==="ok";});
+  var ngs=es.filter(function(e){return e.status==="ng";});
+  var wns=es.filter(function(e){return e.status==="warn";});
+  var wnSub=wns.filter(function(e){return !UNVERIFIED.test(e.detail);});
+  var wnUnv=wns.filter(function(e){return UNVERIFIED.test(e.detail);});
+  var allRef=es.every(function(e){return !!e.ref;});
+  var status,mismatch=false,settled=false;
+  if(ngs.length)status="ng";else if(wnSub.length)status="warn";else if(oks.length){status="ok";settled=wnUnv.length>0;}else status="warn";
+  var dwIds={};es.forEach(function(e){dwIds[e.dwId]=1;});
+  if(oks.length&&(ngs.length||wnSub.length)&&Object.keys(dwIds).length>1&&((T&&T.cross)||!T)){mismatch=true;}
+  var bad=ngs.concat(wnSub.length?wnSub:(status==="warn"?wnUnv:[]));
+  var show=(status==="ok")?oks:bad;
+  var acts=[];show.forEach(function(e){if(e.action&&acts.indexOf(e.action)<0)acts.push(e.action);});
+  var laws=[];es.forEach(function(e){if(e.law&&laws.indexOf(e.law)<0)laws.push(e.law);});
+  var basis=[];es.forEach(function(e){if(CH_BASIS[e.id]&&basis.indexOf(CH_BASIS[e.id])<0)basis.push(CH_BASIS[e.id]);});
+  laws.forEach(function(l){if(basis.indexOf(l)<0)basis.push(l);});
+  var dwn=[];es.forEach(function(e){var s=e.dwName+(e.location&&e.status!=="ok"?"（"+e.location+"）":"");if(dwn.indexOf(s)<0)dwn.push(s);});
+  var advice=acts.join(" ／ ");
+  var chouki=!!(T&&T.chouki);
+  var fix=FIXVERB.test(advice);
+  var tier;
+  if(status==="ok")tier=0;
+  else if(allRef)tier=4;
+  else if(mode==="chouki"){if(!chouki)tier=4;else if(status==="ng")tier=1;else tier=fix?2:3;}
+  else{if(status==="ng")tier=1;else tier=fix?2:3;}
+  var label=(T?T.label:((defs[es[0].id]||{}).tx||es[0].id));
+  var g={topic:tk,label:label,status:status,tier:tier,mismatch:mismatch,settled:settled,chouki:chouki,advice:advice,basis:basis,drawings:dwn,items:es,ask:tier===3?askWho(advice+" "+bad.map(function(e){return e.detail;}).join(" ")):"",refReason:allRef?es[0].ref:"",lowConf:es.some(function(e){return e.confidence!=null&&e.confidence<0.5;})};
+  if(mismatch){g.mismatchNote="図面間の不一致：適合と読んだ図面（"+oks.map(function(e){return e.dwName;}).filter(function(x,i,a){return a.indexOf(x)===i;}).join("・")+"）と、問題と読んだ図面（"+bad.map(function(e){return e.dwName;}).filter(function(x,i,a){return a.indexOf(x)===i;}).join("・")+"）で判定が割れています。どちらが正かを確定し、図面を揃える。";if(g.tier===0)g.tier=2;g.status=ngs.length?"ng":"warn";}
+  groups.push(g);
+ });
+ areaFacts(dws||[]).forEach(function(a){groups.push({topic:"area_mismatch_"+a.label,label:a.label+"の図面間の不一致",status:"warn",tier:(mode==="chouki")?2:2,mismatch:true,settled:false,chouki:true,advice:a.label+"が図面によって異なる（"+a.values.join(" ／ ")+"）。正しい値を確定し、すべての図面・計算書の記載を揃える。",basis:["図面間の整合"],drawings:a.dws,items:[],ask:"",refReason:"",lowConf:false,mismatchNote:"図面間の不一致"});});
+ var ord=function(g){return [g.tier,g.status==="ng"?0:1,g.chouki?0:1,-g.items.length];};
+ groups.sort(function(a,b){var x=ord(a),y=ord(b);for(var i=0;i<x.length;i++){if(x[i]!==y[i])return x[i]-y[i];}return 0;});
+ var c={t1:0,t2:0,t3:0,t4:0,ok:0,ng:0,warn:0,mismatch:0,excluded:excluded.length};
+ groups.forEach(function(g){if(g.tier===0)c.ok++;else{c["t"+g.tier]++;if(g.tier!==4){if(g.status==="ng")c.ng++;else c.warn++;}}if(g.mismatch)c.mismatch++;});
+ c.total=groups.length;
+ return {groups:groups,excluded:excluded,counts:c,naByAi:naByAi};
+}
+
+// 図面単位の件数（除外項目を引く）
+function sheetCounts(d,prem){var it=(d.res&&d.res.items)||[];var v=it.filter(function(i){return i.status!=="na"&&!isNa(i.id,prem);});return {ng:v.filter(function(i){return i.status==="ng";}).length,warn:v.filter(function(i){return i.status==="warn";}).length,ok:v.filter(function(i){return i.status==="ok";}).length,total:v.length};}
+
+// 「過去に審査指摘あり」「確信度」は根拠がある時だけ残す
+function clean(p,hasStekki){
+ if(!p||!p.items)return p;
+ p.items.forEach(function(i){
+  if(!hasStekki&&typeof i.detail==="string")i.detail=i.detail.replace(/[（(]?過去に審査指摘あり[）)]?/g,"").replace(/\s{2,}/g," ").trim();
+  if(typeof i.confidence!=="number"||!(i.confidence>=0&&i.confidence<=1))i.confidence=null;
+ });
+ return p;
+}
+
+function premisePrompt(sc){
+ sc=sc||{};var L=[];
+ if(sc.floors)L.push("階数: "+(sc.floors==="1"?"平屋建て（1階建て）":sc.floors+"階建て"));
+ if(sc.use)L.push("用途: "+sc.use);
+ if(sc.area)L.push("延べ面積: "+sc.area+"㎡");
+ if(sc.struct)L.push("構造: "+sc.struct);
+ if(sc.fire)L.push("防火の区分: "+sc.fire+(sc.fire==="法22条区域"?"（表題欄の『防火指定（建築基準法第22条指定区域）』は防火地域ではない。法61・62・64条＝防火地域・準防火地域の規定は適用しない。適用されるのは法22条・23条）":sc.fire==="指定なし（無指定）"?"（法22条区域でもない。法61〜64条・法22・23条の防火規制は原則なし）":""));
+ if(sc.city)L.push("所在市: "+sc.city+"（条例・要綱は所在市のものを引用する。県条例か市条例か確実でない場合は条例名を断定せず「所在市の条例」と書き、確認先として所在市の建築審査課を示す）");
+ if(!L.length)return "";
+ var ex=[];
+ if(sc.floors==="1")ex.push("階段・2階以上の項目・2階の延焼のおそれのある部分（5m）");
+ if(sc.use==="戸建住宅")ex.push("高齢者等配慮（戸建には義務も長期優良の認定基準もない）・福祉のまちづくり条例");
+ if(sc.use==="戸建住宅"&&sc.floors==="1")ex.push("内装制限");
+ if(sc.fire==="法22条区域"||sc.fire==="指定なし（無指定）")ex.push("防火設備（法64条）・法61/62条");
+ return "\n\n【建物の前提（人が確認した値。図面から読んだ値より優先する。この前提に当てはまらない規定はstatusをnaにし、detailに理由を書く）】\n"+L.join("\n")+"\n※『土砂災害警戒区域』は土砂災害防止法の区域であり、防火の区分・用途地域とは別の事項。混同しない。"+(ex.length?"\n※前提から適用外になる例: "+ex.join("／"):"");
+}
+
+function choukiPrompt(items){
+ return "\n\n【長期優良住宅の認定基準チェック（長期優良モード。この図面で確認すべき項目のみ）】\n"+items.map(function(c){return "- ["+c.id+"] "+c.tx+"（"+c.cat+"）"+(c.hint?"：" +c.hint:"");}).join("\n")+
+ "\n※基準は最新の長期優良住宅の認定基準に従う。古い基準（省エネ等級4、換気ダクトを含む維持管理、戸建への高齢者等配慮）で判定しない。\n※この図面が対象外・判定に必要な情報が別図面・別書類にある項目は、warnではなくstatus=naとし理由を書くか、「（図面名）で確認」と書く。";
+}
+
+root.ADV={TOPICS:TOPICS,topicOf:topicOf,topicLabel:topicLabel,CH_BASIS:CH_BASIS,normFire:normFire,normPremise:normPremise,premiseFilled:premiseFilled,evalRule:evalRule,isNa:isNa,consolidate:consolidate,sheetCounts:sheetCounts,clean:clean,premisePrompt:premisePrompt,choukiPrompt:choukiPrompt,askWho:askWho};
+if(typeof module!=="undefined")module.exports=root.ADV;
+})(typeof window!=="undefined"?window:globalThis);
+
+</script>
 <script type="text/babel">
 const {useState,useRef,useEffect}=React;
 
@@ -29,7 +240,7 @@ const DW=[
   {id:"h17",tx:"排水経路の詳細（雨水・汚水）",cr:true,law:"法36条・令129条の2の5",hint:"下水管・下水溝・ためますの位置と排水経路を記載。雨水と汚水の経路を区別。浄化槽がある場合は位置と放流先を記載。側溝の位置も明示"},
   {id:"h18",tx:"道路中心線と側溝の記載",cr:false,law:"法42条",hint:"前面道路の中心線を図示（セットバックの基準線）。側溝がある場合は位置と幅を記載。道路幅員は最大・最小・中間の3箇所で測定が望ましい"},
   {id:"h19",tx:"周辺約20mの擁壁・がけの確認",cr:false,law:"法19条",hint:"敷地とその周囲約20mの範囲について擁壁・がけの有無を調査し記載。配置図に記載されていない擁壁・がけが完了検査で発見されると検査済証が発行されない場合がある"},
-  {id:"L01",tx:"がけ・擁壁の近接（がけ条例）",cr:false,loc:true,law:"福岡県建築基準法施行条例5条",hint:"高さ3m超（傾斜30度超）のがけ・擁壁がある場合、がけの高さの2倍の範囲で建築制限。配置図に安全状況を記載（記載例:「既存法面 傾斜角度40°（硬岩盤のため、崩壊のおそれなし。）」）。崩壊のおそれがある場合は安全上の措置等を記載。既存擁壁は検査済証の有無を確認"},
+  {id:"L01",tx:"がけ・擁壁の近接（がけ条例）",cr:false,loc:true,law:"がけ条例（所在市の建築基準法施行条例。条番号は要確認）",hint:"高さ3m超（傾斜30度超）のがけ・擁壁がある場合、がけの高さの2倍の範囲で建築制限。配置図に安全状況を記載（記載例:「既存法面 傾斜角度40°（硬岩盤のため、崩壊のおそれなし。）」）。崩壊のおそれがある場合は安全上の措置等を記載。既存擁壁は検査済証の有無を確認"},
   {id:"L02",tx:"中高層建築物の事前手続き",cr:false,loc:true,law:"北九州市中高層指導要綱",hint:"住居系地域で高さ10m超（近商・準工12.5m超、商業15m超）は標識設置・近隣説明が必要（確認申請の20日前まで）。2階建住宅は通常対象外"},
   {id:"L03",tx:"土砂災害警戒区域の確認",cr:false,loc:true,law:"土砂災害防止法・北九州市指定",hint:"斜面地・がけの近くでは土砂災害（特別）警戒区域かどうかを北九州市の防災情報マップで確認する。特別警戒区域内は構造規制・許可が必要"},
   {id:"L04",tx:"盛土・造成の規制区域",cr:false,loc:true,law:"盛土規制法",hint:"切土・盛土や高さのある擁壁を伴う造成は、宅地造成等工事規制区域内で許可が必要になる場合がある。造成を伴う計画は北九州市に要確認"},
@@ -144,13 +355,16 @@ const DW=[
 ];
 
 const CH=[
-{id:"ch01",tx:"耐震等級2以上",cr:true,cat:"構造",hint:"大地震後も継続使用しやすい高い耐震性能",dw:["hekiwall","danmen","kanazuchi"]},
-{id:"ch02",tx:"劣化対策等級3",cr:true,cat:"劣化",hint:"構造躯体が75〜90年程度使用できる耐久性能",dw:["kanazuchi","danmen"]},
-{id:"ch03",tx:"床下空間330mm以上",cr:true,cat:"劣化",hint:"点検・メンテナンスのための床下有効高さ",dw:["danmen","kanazuchi","kiso"]},
-{id:"ch04",tx:"維持管理対策等級3",cr:true,cat:"維持管理",hint:"配管更新等がしやすい設計への配慮",dw:["heimen","danmen","kanazuchi"]},
-{id:"ch05",tx:"省エネ等級4以上",cr:true,cat:"温熱",hint:"長期優良住宅に求められる断熱性能水準",dw:["energy","kanazuchi"]},
-{id:"ch06",tx:"居住面積75㎡以上",cr:true,cat:"面積",hint:"良好な居住性を確保する床面積基準（一戸建ての場合）",dw:["heimen","kyuseki"]},
-{id:"ch07",tx:"維持保全計画",cr:true,cat:"維持",hint:"将来の点検・修繕計画の作成義務",dw:["heimen"]},
+{id:"ch01",tx:"耐震性：耐震等級2以上（壁量計算のみで検討する場合は等級3相当が求められる点に注意。告示原文は要確認）",cr:true,cat:"構造",hint:"壁量計算書・耐力壁の配置・接合部。許容応力度計算の場合は計算書の等級を確認",dw:["hekiwall","heimen","kanazuchi"]},
+{id:"ch02",tx:"劣化対策等級3（木造：基礎高さ・外壁通気・小屋裏換気・床下防湿・土台防腐）",cr:true,cat:"劣化",hint:"矩計図・断面図・基礎伏図に基礎高さ(400mm)、外壁通気層、防湿措置、床下換気の仕様が書かれているか",dw:["kanazuchi","danmen","kiso"]},
+{id:"ch03",tx:"床下空間の有効高さ330mm以上と床下点検口",cr:true,cat:"劣化",hint:"矩計図・断面図・基礎伏図で同じ数値になっているか（図面間で食い違わせない）",dw:["danmen","kanazuchi","kiso"]},
+{id:"ch04",tx:"維持管理対策等級3（給排水管・給湯管・ガス管の点検・更新のしやすさ。換気ダクトは対象外）",cr:true,cat:"維持管理",hint:"配管が構造躯体・土間コンクリートに埋め込まれていないか、点検口・人通口があるか",dw:["heimen","danmen","kanazuchi","kiso"]},
+{id:"ch05",tx:"省エネ：断熱等性能等級5以上（6地域 UA値0.60以下）",cr:true,cat:"温熱",hint:"省エネ計算書のUA値と矩計図の断熱仕様の一致",dw:["energy","kanazuchi"]},
+{id:"ch08",tx:"省エネ：一次エネルギー消費量等級6（BEI 0.8以下）",cr:true,cat:"温熱",hint:"省エネ計算書のBEIと設備仕様の一致",dw:["energy"]},
+{id:"ch06",tx:"住戸面積：一戸建て75㎡以上（少なくとも1つの階の床面積40㎡以上）",cr:true,cat:"面積",hint:"各階床面積の数値が載る図面（平面図・延床面積の求積図）で判定する。敷地求積図など床面積が載らない図面ではstatus=naとし「（図面名）で確認」と書く",dw:["heimen","kyuseki"]},
+{id:"ch07",tx:"維持保全計画（点検の時期・方法・内容、少なくとも10年ごと）",cr:true,cat:"維持",hint:"図面に載らない書類。図面から判断できない場合はwarnとし、維持保全計画書の作成・添付をactionに書く",dw:["heimen"]},
+{id:"ch09",tx:"災害配慮：災害危険区域・土砂災害特別警戒区域等に該当しないか",cr:true,cat:"災害",hint:"配置図の記載と所在市のハザード情報で確認。図面だけで判断できなければ所在市に確認する旨をactionに書く",dw:["haichi"]},
+{id:"ch10",tx:"居住環境：地区計画・景観計画・建築協定等への適合",cr:false,cat:"居住環境",hint:"図面に載らないことが多い。所在市の都市計画課等で確認する旨をactionに書く",dw:["haichi"]},
 ];
 
 const TIPS={
@@ -336,9 +550,15 @@ const[finalNote,setFinalNote]=useState("");
 // --- コスト可視化（API呼出回数のセッションカウンタ） ---
 const[apiCallCount,setApiCallCount]=useState(0);
 // --- 案件条件（防火指定・用途地域等。「該当なし」判定の前提としてAIに渡す） ---
-const[siteCond,setSiteCond]=useState(()=>loadLS("ck_sitecond",{fire:"",youto:"",note:"",road:"",setback:"",block:"",insulation:""}));
+const[siteCond,setSiteCond]=useState(()=>({floors:"",use:"",area:"",struct:"",city:"",fire:"",youto:"",note:"",road:"",setback:"",block:"",insulation:"",...loadLS("ck_sitecond",{})}));
 const siteCondRef=useRef(siteCond);
 useEffect(()=>{siteCondRef.current=siteCond;saveLS("ck_sitecond",siteCond);},[siteCond]);
+// --- 建物の前提（階数・用途・延べ面積・構造・防火区分・所在市）。人が確認するまで「未確認」表示 ---
+const premSig=JSON.stringify([siteCond.floors,siteCond.use,siteCond.area,siteCond.struct,siteCond.fire,siteCond.city,siteCond.youto]);
+const[premConf,setPremConf]=useState(()=>loadLS("ck_prem_conf",""));
+const premiseOk=premConf===premSig;
+const confirmPremise=()=>{setPremConf(premSig);saveLS("ck_prem_conf",premSig);};
+const[premLd,setPremLd]=useState(false);
 // --- 要記載事項（計算結果との連動チェック） ---
 const[reqList,setReqList]=useState(()=>loadLS("ck_req",{name:"",items:[]}));
 const reqRef=useRef(reqList);
@@ -487,6 +707,28 @@ try{await apiDb("st_insert",{row:{content:knForm.content.trim(),source:"[kn]"+(k
 };
 const delKnowledge=async(opName,id)=>{if(!window.confirm("この記録を削除しますか？（今後の分析に反映されなくなります）"))return;try{await apiDb(opName,{id});loadKnowledge();}catch(e){setBp("❌ 削除に失敗: "+e.message);}};
 const api=async(msgs,mt=4000)=>{setApiCallCount(c=>c+1);const r=await fetch(CHECKER_API_URL,{method:"POST",headers:{"Content-Type":"application/json","x-app-key":APP_GATE},body:JSON.stringify({op:"anthropic",messages:msgs,max_tokens:mt})});if(!r.ok){const e=await r.text();throw new Error(r.status+": "+e.slice(0,100));}const d=await r.json();return d.content?.map(c=>c.text||"").join("")||"";};
+
+// --- 建物の前提を1回だけ図面から読み取る（人が画面で確認・修正する） ---
+const extractPremise=async(cands)=>{
+const pool=(cands&&cands.length?cands:dws).filter(d=>d.data&&!d.skip);
+if(!pool.length){setBp("⚠️ 前提を読み取れる図面がありません。先に図面を追加してください（手入力もできます）");return;}
+const pr=["heimen","haichi","ritsumen","kyuseki"];
+const dw=pr.map(t=>pool.find(d=>d.type===t)).find(Boolean)||pool[0];
+setPremLd(true);setBp("🏠 建物の前提を「"+dw.name+"」から読み取り中...");
+try{
+const isXl=dw.isExcel||dw.data?.startsWith("excel:");
+const parts=isXl?[{type:"text",text:"【Excelデータ】\n"+dw.data.replace(/^excel:/,"").slice(0,6000)}]:(()=>{const b64=dw.data.split(",")[1];const mt=dw.data.slice(0,30).includes("pdf")?"application/pdf":dw.data.slice(0,30).includes("png")?"image/png":"image/jpeg";return[{type:mt==="application/pdf"?"document":"image",source:{type:"base64",media_type:mt,data:b64}}];})();
+const q="一級建築士として、この図面の表題欄・建築概要・配置図の記載から「建物の前提」を読み取り、JSONのみで答えてください。バッククォート不要。読み取れない値は空文字にし、推測しないこと。\n{\"floors\":\"階数（数字のみ。平屋は1）\",\"use\":\"戸建住宅/共同住宅/非住宅\",\"area\":\"延べ面積（㎡の数値）\",\"structure\":\"木造/鉄骨造/RC造\",\"fire_raw\":\"防火に関する記載の原文（表題欄など）\",\"city\":\"所在市（例:北九州市）\",\"youto\":\"用途地域の正式名称\",\"evidence\":\"根拠にした記載（60字）\"}\n注意: 「防火指定（建築基準法第22条指定区域）」は法22条区域であり防火地域ではない。「土砂災害警戒区域」は防火の区分ではない。";
+const raw=await api([{role:"user",content:[...parts,{type:"text",text:q}]}],1200);
+const mm=raw.match(/\{[\s\S]*\}/);if(!mm)throw new Error("AIの応答を解析できませんでした");
+const o=JSON.parse(mm[0]);const np=ADV.normPremise({...o,struct:o.structure});
+if(!YOUTO_LIST.includes(np.youto))np.youto="";
+const cur=siteCondRef.current;const upd={...cur};const got=[];
+["floors","use","area","struct","fire","city","youto"].forEach(k=>{if(!cur[k]&&np[k]){upd[k]=np[k];got.push(np[k]);}});
+siteCondRef.current=upd;setSiteCond(upd);
+setBp("✅ 建物の前提を読み取りました（"+(got.join("／")||"新しい値なし")+"）。案件条件の「建物の前提」を確認・修正し「この前提でよい」を押してください");
+}catch(e){setBp("❌ 前提の読み取りに失敗: "+e.message+"（手入力もできます）");}
+setPremLd(false);};
 // --- 初回利用ガイド（オンボーディング） ---
 const[showOnboard,setShowOnboard]=useState(false);const[obStep,setObStep]=useState(0);
 useEffect(()=>{if(staff&&!localStorage.getItem("ck_onboard_seen"))setShowOnboard(true);},[staff]);
@@ -667,7 +909,7 @@ setConsistLd(false);
 };
 
 // --- Chatwork投稿用テキスト生成＆コピー（Claudeに貼り付けて投稿を依頼する方式） ---
-const ngList=()=>Object.values(res).filter(r=>r.status==="ng"&&!r.id?.startsWith("ch"));
+const ngList=()=>Object.values(res).filter(r=>r.status==="ng"&&!r.id?.startsWith("ch")&&!ADV.isNa(r.id,siteCond));
 const buildChatworkText=()=>{
 const ngItems=ngList().filter(item=>cwSel[item.id]!==false).map(item=>{const ck=DW.flatMap(t=>t.checks).find(c=>c.id===item.id);return "・"+(ck?.tx||item.id)+(ck?.law?"【"+ck.law+"】":"")+(item.detail?"\n  → "+item.detail:"")+(item.law_note?"\n  ＜条文の意味＞"+item.law_note:"")+(item.action?"\n  ＜やること＞"+item.action:"");});
 const lines=["【図面チェック結果】"+(mode==="chouki"?"長期優良住宅認定申請チェック":"建築確認申請チェック"),
@@ -766,22 +1008,26 @@ if(!dt){setDws(p=>p.map(d=>d.id===dw.id?{...d,ld:false}:d));return{ok:false,reas
 setBp("📋 "+dw.name+"（"+dt.label+"）を分析中...");
 const cp=dt.checks.map(c=>"- ["+c.id+"] "+(c.loc?"【条例】":"")+c.tx+"（"+(c.cr?"必須":"推奨")+"）"+(c.law||"")).join("\n");
 const chFiltered=mode==="chouki"?CH.filter(c=>!c.dw||c.dw.includes(tid)):[];
-const chP=chFiltered.length?"\n\n【長期優良追加（この図面で確認すべき項目のみ）】\n"+chFiltered.map(c=>"- ["+c.id+"] "+c.tx+"（"+c.cat+"）").join("\n"):"";
+const chP=chFiltered.length?ADV.choukiPrompt(chFiltered):"";
 const fbRel=fbRef.current.filter(f=>!f.dw_type||f.dw_type===tid).slice(0,12);
 const fbP=fbRel.length?"\n\n【過去の誤判定の記録（スタッフによる訂正。同じ誤りを繰り返さないこと）】\n"+fbRel.map(f=>"- 「"+f.item_tx+"」をAIは"+(f.ai_status||"?")+"と判定したが誤りだった。訂正:"+f.note).join("\n"):"";
 const stRel=stRef.current.filter(s=>!s.source?.startsWith("[kn]")&&(!s.dw_type||s.dw_type===tid)).slice(0,12);
-const stP=stRel.length?"\n\n【審査機関から過去に受けた指摘（再発防止のため該当箇所を重点的に確認し、同様の不備の疑いがあればstatusをwarn以上にしてdetailに「過去に審査指摘あり」と付記すること）】\n"+stRel.map(s=>"- "+s.content+(s.source?"（"+s.source+"）":"")).join("\n"):"";
+const stP=stRel.length?"\n\n【審査機関から過去に受けた指摘（再発防止のため該当箇所を確認する。この図面に同様の不備が実際に認められる場合に限り、statusをwarn以上にしdetailに「過去に審査指摘あり（該当した指摘の要旨）」と付記する。認められない項目には付記しない）】\n"+stRel.map(s=>"- "+s.content+(s.source?"（"+s.source+"）":"")).join("\n"):"";
 const knRel=stRef.current.filter(s=>s.source?.startsWith("[kn]")&&(!s.dw_type||s.dw_type===tid)).slice(0,10);
 const knP=knRel.length?"\n\n【ベテランスタッフの実務ノウハウ（現場経験に基づく確認ポイント。該当箇所を見落とさず確認し、疑いがあればdetailに言及すること）】\n"+knRel.map(s=>{const sp=s.source.replace(/^\[kn\]/,"").split("|");const pr=sp[1]||"normal";return"- "+(pr==="high"?"【重要】":pr==="critical"?"【最重要】":"")+s.content+(sp[0]?"（"+sp[0]+"）":"");}).join("\n"):"";
 const sc=siteCondRef.current;
 const condP=(sc.fire||sc.youto||sc.note.trim()||sc.road||sc.setback||sc.block||sc.insulation)?"\n\n【案件条件（この前提で各項目の適用有無を必ず判定すること）】\n"+(sc.fire?"防火規制:"+sc.fire+"\n":"")+(sc.youto?"用途地域:"+sc.youto+"\n":"")+(sc.road?"前面道路幅員:"+sc.road+"m（道路斜線・採光補正係数のD算定に影響）\n":"")+(sc.setback&&sc.setback!=="指定なし"?"外壁後退距離:"+sc.setback+"（低層住居専用地域等で適用。法54条）\n":"")+(sc.block?"隣地ブロック・擁壁:"+sc.block+"（採光補正係数のH算定・がけ条例・安全性に影響。近年の検査で厳格化しており、ブロック塀の安全性・擁壁の検査済証・既存不適格の確認を重点チェックすること）\n":"")+(sc.insulation?"断熱方式:"+sc.insulation+"（【重要】基礎断熱の場合→気密パッキン使用・床下は室内側・換気口は設けない・令22条の床下換気は不要。床断熱の場合→基礎パッキン（通気）使用・令22条の床下換気が必要（壁の長さ5m以下ごとに300cm²以上の換気孔、又は同等の有効な換気措置）。基礎断熱なのに換気口ありは矛盾→statusをngにする。床断熱なのに換気口なしもng。断熱方式が不明な場合は矩計図・断面図から基礎の断熱材位置で判定すること）\n":"")+(sc.note.trim()?"その他条件:"+sc.note.trim()+"\n":""):"";
+const premP=ADV.premisePrompt(sc);
+const knownFacts=dws.filter(d=>d.id!==dw.id&&d.res&&d.res.key_facts&&(d.res.key_facts.key_values||[]).length).map(d=>"- "+d.name+"："+d.res.key_facts.key_values.slice(0,6).join("／")).slice(0,8);
+const knownP=knownFacts.length?"\n\n【他の図面から既に判明している事実（この図面に記載がなくても、これで判定できる事項は『他図面で確認済』としてokにする。『確認不可』にしない。ただし数値がこの図面の記載と食い違う場合は食い違いをdetailに書く）】\n"+knownFacts.join("\n"):"";
 const rqL=(reqRef.current.items||[]).filter(q=>(q.where||[]).includes(tid));
 const reqP=rqL.length?"\n\n【この図面に記載が必須の事項（計算書との連動チェック）】\n計算結果で必要とされた部材・数量が、この図面に実際に明記されているかを照合すること。\n"+rqL.map(q=>"- ["+q.id+"] "+q.label+(q.qty!==""&&q.qty!=null?"：計"+q.qty+(q.unit||""):"")+(q.spec?"（"+q.spec+"）":"")).join("\n"):"";
 const lvsP=tid==="houki_lvs"?'\n\n【法規LVS専用：採光計算データの抽出と対処案の提示】\n以下の追加データをJSON出力のトップレベルに含めること。\n\n"saikou_data":{\n  "youto_chiiki":"用途地域名","alpha":係数α(数値),"beta":係数β(数値),"d_value":"水平距離D",\n  "rooms":[{"floor":"階","name":"居室名","area":床面積(数値),"ratio":"必要割合(1/7等)","required":必要面積(数値),"effective":有効面積(数値),"result":"OK又はNG","windows":"窓情報"}],\n  "ng_rooms":[{"floor":"階","name":"居室名","area":床面積,"shortage":不足面積(数値orNull),"proposals":[\n    {"id":"A","name":"対処案名","detail":"具体的な対処内容80字程度","merit":"メリット","demerit":"デメリット","priority":"★★★or★★☆or★☆☆","recommended":true/false}\n  ]}]\n}\n対処案: A=窓の追加拡大 B=用途変更(非居室化・LDK一体化で1/3→1/7) C=一室採光(二室一室) D=採光補正係数の見直し(D測定起点再検証) E=床面積の調整。各居室に最適な案はrecommended:trueに。NGなければng_rooms=[]。採光計算表でなければsaikou_data=null':"";
 try{const isXl=dw.isExcel||dw.data?.startsWith("excel:");
 const contentParts=isXl?[{type:"text",text:"【Excelデータ（建築図面・計算書）】\n以下はExcelファイルの内容です。表形式のデータとして読み取り、建築図面・計算書として分析してください。\n\n"+dw.data.replace(/^excel:/,"").slice(0,8000)}]:(()=>{const b64=dw.data.split(",")[1];const mt=dw.data.slice(0,30).includes("pdf")?"application/pdf":dw.data.slice(0,30).includes("png")?"image/png":"image/jpeg";return[{type:mt==="application/pdf"?"document":"image",source:{type:"base64",media_type:mt,data:b64}}];})();
-const raw=await api([{role:"user",content:[...contentParts,{type:"text",text:"一級建築士として2025年4月改正建築基準法に基づき判定。\n【"+dt.label+"】\n"+cp+chP+condP+reqP+lvsP+fbP+stP+knP+"\n\n各項目のdetail（所見）の記述ルール:\n1. 項目末尾に条文番号（法○条・令○条等）が示されている場合は、detailの中に必ずその条文番号を明記すること（例:「令38条」「法28条」）。\n2. この図面の記載内容だけで確認が完結する項目は「（条文）適合を確認」のように記載してよい。\n3. 構造図・仕様書・計算書など、この図面以外の資料と照合しないと最終確認できない項目は「（条文）適合確認には（必要な図面・資料名）との照合が必要」のように明記し、断定を避けてstatusはwarnにすること。\n4. 図面の記載から合理的に推定できるが完全な確証ではない項目は「（条文）概ね充足と判断」のように断定を避けた表現にすること。\n5. detailは条文番号を含めて80字程度まで許容する。\n6. detailに条文番号（法○条・令○条等）を記載した項目は、law_noteフィールドにその条文が何を定めた規定かを、専門用語を避けた平易な日本語で必ず記載すること（例:「法28条＝居室に必要な採光・換気のための窓の大きさを定めた規定」）。条文引用がない項目はlaw_noteは空文字にする。\n7. statusがngまたはwarnの項目は、actionフィールドに担当者が次に行うべき具体的な作業を「〜する」の形で必ず記載すること（例:「矩計図に基礎立上り寸法を追記する」「構造図を入手し、壁量計算書と数値を照合する」）。作業が複数ある場合は「①〜 ②〜」と番号付きで列挙する。statusがokの項目はactionは空文字にする。\n8. まず建物の階数・用途を図面から読み取ること。平屋建て（1階建て）の場合、階段に関する項目（階段の幅・蹴上・踏面、階段の構造等）はstatusをnaにし、detailに「平屋建てのため階段なし・対象外」と記載する（actionは空文字）。\n9. 防火区画（令112条）の項目は、先にこの建物に防火区画が必要かを判定する。2階建以下・延べ面積1000㎡以下の一般的な木造戸建住宅は原則不要のためstatusをnaにし「防火区画が不要な建物のため対象外」と記載する。3階建以上や地階（竪穴区画）、大規模、異種用途がある建物の場合のみ貫通部の処理を判定する。\n10. バリアフリー対応は用途で分けて判定する。戸建住宅は法的義務のない任意項目（住宅性能表示・長期優良住宅の高齢者等配慮対策）として扱う。店舗・診療所・事務所等の非住宅は、規模によりバリアフリー法（特別特定建築物は2000㎡以上で義務）や福岡県福祉のまちづくり条例の対象になり得るため、その旨を指摘してstatusをwarnにする。\n11. 耐力壁は文字表記だけでなく図面上の記号で判定する。三角（△▲）、タスキがけ（×）、丸数字・四角囲み数字（壁倍率・壁種別番号）、ハッチング等は耐力壁の記号である。平面図・壁量計算書・構造図にこれらの記号が入っていれば耐力壁の記載ありとして扱い、凡例があれば凡例と照合する。記号を見落として「記載なし」と判定しないこと。\n12. 外壁・軒裏・屋根の防火仕様は、国土交通大臣認定番号の記載を必ず探す（例：PC030BE-xxxx＝防火構造、QF045BE-xxxx＝準耐火45分、DR-xxxx＝屋根飛び火）。認定番号の記載があれば「防火認定番号の記載を確認（番号を引用）」としてokにしてよい。「防火構造」等の文言のみで番号がない場合に限り「認定番号の記載がなく認定書との照合が必要」とする。\n13. 屋根勾配・軒の出等の寸法は、姿図の脇・寸法線まわり・注記欄・矩計図など目立たない場所に記載されていることが多い。図面の雅々（文字の小さい注記含む）まで探してから「記載なし」と判定すること。\n14. 軒の出がない建物（軒ゼロ・破風レス）は軒裏が存在しないため、軒裏仕様の項目は「軒ゼロのため軒裏なし・対象外」としてnaにし、detailで外壁の防火措置と換気方式（壁通気・軒ゼロ用換気部材）の確認に言及する。\n15. 斜線制限・高さ制限は、図面記載の用途地域から適用値を特定して所見に明記する（低層住居系:絶対高さ10m又は12m・北側斜線5m+1.25勾配／道路斜線:住居系1.25・その他1.5／隣地斜線:住居系20m+1.25・その他31m+2.5等）。用途地域が読み取れない場合は「用途地域の確認が必要」としてstatusをwarnにする。\n16. 案件条件や図面の記載（用途地域・防火指定等）から、その規定自体がこの案件に適用されない項目はstatusをnaとし、detailに理由を「（理由）のため該当なし」の形で必ず記載すること（例:「防火・準防火地域および法22条区域の指定がないため延焼のおそれのある部分の防火措置は不要」）。適用の有無が案件条件からも判断できない場合はnaにせずwarnとし、確認方法をactionに記載する。\n17. key_factsに、この図面に記載されている大臣認定番号・型式認定番号（例:PC030BE-0000）と、図面間整合の確認に重要な数値・仕様（延べ面積、最高高さ、UA値、耐力壁仕様等。最大8件）を抽出して記載すること。記載がなければ空配列にする。\n18. 【条例】と付いた項目（idがLで始まる）は建築基準法ではなく、北九州市・福岡県の条例や要綱の確認項目である。図面から該当の可能性を判定し、該当する記載・兆候がなければstatusをnaにして理由を記載する（例:「敷地及び隣接地に高さ3m超のがけ・擁壁の記載がないため該当なし」「2階建住宅（高さ10m以下）のため中高層の手続きは対象外」）。該当の可能性がある場合はstatusをwarnとし、actionに「北九州市建築審査課に確認する」「北九州市の防災情報マップで区域を確認する」等の具体的な確認先を必ず記載する。条例項目は図面だけで最終判断できないため、安易にok（適合）と断定しないこと。\n19. 配置図の場合はsite_infoに、図面から読み取れる用途地域（第一種低層住居専用地域等の正式名称。読み取れなければ空文字）と防火規制（防火地域/準防火地域/法22条区域/指定なし（無指定）のいずれか。読み取れなければ空文字）、案件条件に関わる特記（高低差・がけ・擁壁等、なければ空文字）を出力すること。配置図以外の図面ではsite_infoの各値は空文字でよい。\n20. 【この図面に記載が必須の事項】が示されている場合は、各項目について、この図面に部材名・数量（本数・個数・面積）・位置が実際に記載（引出線・注記・凡例・図示）されているかを確認し、req_resultsに項目ごとの結果を出力すること。記載があり数量も一致→ok（foundに図面から読み取った記載を転記）／この図面に記載がない→ng（detailに「この図面には記載なし」と書き、actionに「立面図の棟部に【棟換気 ○○ ×○本】と引出線で追記する」のように追記すべき文言と位置を具体的に書く）／記載はあるが本数や仕様が計算結果と異なる→ng（相違内容をdetailに）／文字が小さく判読できない・図示のみで数量が不明→warn。図面は方位別など複数枚に分かれている場合があるため、記載がなくても他の図面にある可能性はdetailで言及してよいが、この図面で確認できないものはngとし、記載を推測で補わないこと。該当項目がなければreq_resultsは空配列にする。\n21. 立面図のr11（小屋裏換気部材の明記）は、小屋裏換気に関する要記載事項のreq_resultsと整合させること（一つでもngがあればng、warnがあればwarn）。要記載事項が示されていない場合は、棟換気・軒裏給気（軒天有孔板や軒ゼロ用換気材）・ベントキャップの記載の有無を図面から判定し、記載がなければ「小屋裏換気の計算結果が未取込のため要否は判定不能。部材の記載なし」としてwarnにする。r12（採光に用いた開口部の明記）は、窓記号とサイズが図面に記載されているかで判定する。\n22. 【延焼のおそれのある部分の判定強化】配置図のh08では以下を総合的に判定すること：①延焼ライン（1階は隣地境界線・道路中心線から3m、2階以上は5m）が図示されているか ②ラインの距離が正しいか（1階3m/2階5mの区別） ③角地など2方向以上から延焼ラインがかかる場合、全方向のラインが描かれているか ④道路の反対側に公園・広場・川・耐火建築物がある場合の緩和が正しく適用されているか。延焼ラインの図示がない場合はstatusをngとし、actionに「配置図に延焼のおそれのある部分の範囲線を追記する（1階=隣地境界線・道路中心線から3m、2階以上=5m）」と記載する。\n23. 【延焼部分の開口部・外壁判定】立面図のr13（延焼部分の開口部の防火設備）では：①延焼のおそれのある部分にかかる開口部（窓・玄関ドア・換気口等）を特定し ②各開口部に防火設備（防火戸・乙種防火戸・網入りガラス・防火ダンパー付換気口等）の記載があるか確認する。防火・準防火地域や法22条区域の指定がない場合でも、延焼のおそれのある部分自体は存在するため、防火設備の要否は防火地域等の指定と併せて判定する（無指定の場合は法64条の適用なしとしてnaにしてよい）。r14（延焼部分の外壁・軒裏の防火仕様）も同様に、防火地域等の指定に応じて判定する。\n24. 【延焼と案件条件の連動】案件条件の防火規制に基づく延焼関連項目の判定基準：防火地域→耐火建築物等の要件（法61条）、延焼部分の外壁は耐火構造又は準耐火構造 ／ 準防火地域→延焼部分の外壁・軒裏は防火構造、開口部は防火設備（法62条・64条） ／ 法22条区域→屋根は不燃材料、延焼部分の外壁は準防火性能（法22条・23条） ／ 無指定→延焼のおそれのある部分の防火規制は原則不要（ただし延焼ラインの図示自体は推奨）。防火規制が不明な場合はwarnとし「案件条件の防火規制を確認してください」とactionに記載する。\n25. 【配置図のブロック塀・擁壁・土留めの判定強化（北九州市概要書作成要領準拠）】配置図のh13では：①道路・隣地境界沿いの土留め（擁壁）・門・塀について「種類」「新設/既設」「高さ」「厚み」が配置図に記載されているか（例：既存CB塀 厚150 H1200）。記載がなければng ②既存CB（コンクリートブロック）土留めは特定行政庁の運用基準に合致する構造で設計者が安全と判断した根拠があるか ③ブロック塀の構造基準（令62条の8：高さ2.2m以下・壁厚15cm以上(高さ2m超)or10cm以上・控え壁3.4m以内(高さ1.2m超)・基礎丈35cm以上）を満たしているか ④案件条件で「隣地ブロック塀あり」「隣地擁壁あり」が選択されている場合は必ずwarn以上で安全性の確認を促す。h14では：敷地と道路に高低差がある場合、擁壁等による高低差の処理方法が明記されているかを確認する。\n26. 【がけ条例の判定強化】L01では：①高さ3m超のがけ・擁壁の有無を確認 ②がけがある場合、配置図にがけの安全状況を記載しているか ③崩壊のおそれがある場合の安全上の措置（傾斜角・地盤種類・崩壊防止措置）が記載されているか ④既存擁壁は検査済証の有無・築年・構造種別を確認し、検査済証がなければ安全性の証明が必要であることを指摘する。\n30. 【断熱方式と基礎パッキン・換気口の判定（最重要：誤判定防止）】基礎伏図(b03)・断面図(d03,d09)・矩計図の分析時は、断熱方式を最初に判定すること。①基礎断熱（床下エアコン・床下暖房を含む）の場合→気密パッキン（空気を遮断するパッキン）を使用→床下空間は室内側→換気口は設けない（設けると気密欠損）→令22条の床下換気は不要。b03は「基礎断熱のため気密パッキン使用・換気口なしで適合」としてokにする ②床断熱（一般的な工法）の場合→基礎パッキン（通気パッキン）を使用→床下換気が必要→令22条に基づき壁の長さ5m以下ごとに面積300cm²以上の換気孔、又は同等以上の有効な換気措置（基礎パッキン工法等）→b03は換気経路の記載を確認 ③断熱方式が案件条件に設定されていない場合は、図面から判定する（矩計図・断面図で基礎の断熱材が基礎の内側or外側にあれば基礎断熱、床の裏面にあれば床断熱）。判定できなければwarnとし「断熱方式（基礎断熱/床断熱）を確認してください。パッキンの種類（気密/通気）が変わります」とactionに記載 ④令22条の数値基準を正確に記載すること。「床面積の1/1500」等の架空の数値比率を絶対に使わないこと。正しくは「壁の長さ5m以下ごとに面積300cm²以上」である。\n29. 【サッシ高さの図面間整合チェック（プレカット業者からの差し戻し頻出事項）】平面図(p12)・立面図(r15)・建具配置図(kg04)の分析時は、以下のサッシ高さルールに照らして判定すること：①住宅サッシの上端はFL+2000mm（まぐさ下端=FL+2000）が標準。特記なき限りこの高さを基準とする ②シャッター付き窓はシャッターBOXがサッシの上に乗るため、BOX上端はFL+2300程度になるが、サッシ本体の上端はFL+2000のまま。建具表のH寸法やプレカット図の内法高さに「2300」とある場合、それがBOX込みの高さなのかサッシ本体の高さなのかを区別して判定 ③同一面（東側・西側等）の隣り合う窓で上端高さが異なる場合、一方がシャッター付きでBOX分の高さ差なのか、実際にサッシ本体の高さが異なるのかを見分ける。意図しない不整合があればstatusをwarnとし「プレカット業者から確認依頼が来る可能性あり」とdetailに記載 ④プレカット図（土台伏図）のFL・内法・W・H表記：FL=サッシ下端（FL+40が一般的=枠分）、内=まぐさ下端からFL+枠までの内法、W=窓台からの立ち上がり、H=窓のガラス面高さ。内法が2040前後であればサッシ上端FL+2080≒FL+2000基準+枠分で正常。\n28. 【配置図の表記方法の確認（北九州市概要書作成要領）】配置図の分析時は、以下の表記基準に照らして記載の有無・正確性を判定すること：①方位は「真北」と明記（真北と磁北の区別）②道路種別は「42条1項1号道路（市道○号線）」等と種別・名称を記載 ③道路幅員が変化する場合は2箇所以上で明示 ④道路境界線に接道長さを記載 ⑤既存ブロック塀は「既存ＣＢ塀 厚150 H1200」のように種類・厚み・高さを明記 ⑥セットバック部分は「セットバック」と明記し、既存門塀等は「（工事完了までに撤去）」と措置を記載、新設しない旨を注記 ⑦北側斜線検討寸法は「軒先高さGL+6.400」のようにGL基準で表記 ⑧設計GLは「設計GL±0」と表記 ⑨がけの安全状況は傾斜角度・地盤の種類・崩壊の有無を記載（例:「既存法面 傾斜角度40°（硬岩盤のため、崩壊のおそれなし。）」）⑩外壁後退の緩和適用時は外壁長さ・軒高・床面積を明示。これらの表記がない又は不十分な場合は、detailにどの表記が不足しているかを具体的に指摘し、ok_exampleに正しい表記例を記載すること。\n27. 【外壁後退と北側斜線の判定】配置図のh12では：①第一種・第二種低層住居専用地域の場合、外壁後退距離（1.0m又は1.5m）が適用されるか確認し、配置図に外壁後退ラインが図示されているか ②セットバック部分に既存の門塀等がある場合「工事完了までに撤去」等の措置が記載されているか ③用途地域が低層住居専用地域の場合はstatusをwarn以上にし、外壁後退の確認を促す。h10の斜線検討距離では、北側斜線（低層住居系5m+1.25勾配、中高層住居系10m+1.25勾配）の検討寸法が配置図に軒先高さ・設計GL基準で記入されているかを確認する。\nJSON形式のみ。バッククォート不要。\n"+'{"drawing_type":"'+dt.label+'","summary":"所見50字","items":[{"id":"ID","status":"ok/ng/warn/na","detail":"所見（該当する場合は根拠条文を含む、80字程度）","law_note":"引用条文の平易な説明（50字程度、条文引用なしの場合は空文字）","action":"具体的な作業指示（ng/warnは必須・100字程度、okは空文字）","confidence":0.0-1.0,"location":"図面上でこの項目に該当する箇所の位置。9分割グリッド（左上/上/右上/左/中央/右/左下/下/右下）または特定エリア（凡例欄/表題欄/注記欄）から最も近いものを1つ選ぶ。図面全体に関わる項目や位置特定が困難な場合は空文字","ok_example":"statusがng又はwarnの項目のみ：正しい図面ではどう記載されているべきかの具体例（40字程度、例：『GL±0基準で最高高さ8,500mm・軒高6,200mmを寸法線で明記』）。okの項目は空文字","ng_example":"statusがng又はwarnの項目のみ：この図面で実際にどうなっていて何が問題かの具体例（40字程度、例：『最高高さの寸法線がなく、高さ制限への適合が確認できない』）。okの項目は空文字"}],"key_facts":{"cert_numbers":["記載されている認定番号（なければ空配列）"],"key_values":["整合確認に重要な数値・仕様（例:延べ面積98.53㎡）最大8件"]},"site_info":{"youto":"図面記載の用途地域（正式名称、なければ空文字）","fire":"防火地域/準防火地域/法22条区域/指定なし（無指定）/空文字","memo":"高低差・がけ等の特記（なければ空文字）"},"req_results":[{"id":"要記載事項のID（【この図面に記載が必須の事項】の[ ]内）","status":"ok/ng/warn","found":"図面上で確認できた記載（部材名・数量。なければ空文字）","detail":"照合結果（40字程度）","action":"追記すべき文言と位置を含む作業指示（ng/warnは必須、okは空文字）"}]}'}]}],Math.min(16000,Math.max(8000,(dt.checks.length+chFiltered.length)*350+2000)));
+const raw=await api([{role:"user",content:[...contentParts,{type:"text",text:"一級建築士として2025年4月改正建築基準法に基づき判定。\n【"+dt.label+"】\n"+cp+chP+premP+knownP+condP+reqP+lvsP+fbP+stP+knP+"\n\n各項目のdetail（所見）の記述ルール:\n1. 項目末尾に条文番号（法○条・令○条等）が示されている場合は、detailの中に必ずその条文番号を明記すること（例:「令38条」「法28条」）。\n2. この図面の記載内容だけで確認が完結する項目は「（条文）適合を確認」のように記載してよい。\n3. 構造図・仕様書・計算書など、この図面以外の資料と照合しないと最終確認できない項目は「（条文）適合確認には（必要な図面・資料名）との照合が必要」のように明記し、断定を避けてstatusはwarnにすること。\n4. 図面の記載から合理的に推定できるが完全な確証ではない項目は「（条文）概ね充足と判断」のように断定を避けた表現にすること。\n5. detailは条文番号を含めて80字程度まで許容する。\n6. detailに条文番号（法○条・令○条等）を記載した項目は、law_noteフィールドにその条文が何を定めた規定かを、専門用語を避けた平易な日本語で必ず記載すること（例:「法28条＝居室に必要な採光・換気のための窓の大きさを定めた規定」）。条文引用がない項目はlaw_noteは空文字にする。\n7. statusがngまたはwarnの項目は、actionフィールドに担当者が次に行うべき具体的な作業を「〜する」の形で必ず記載すること（例:「矩計図に基礎立上り寸法を追記する」「構造図を入手し、壁量計算書と数値を照合する」）。作業が複数ある場合は「①〜 ②〜」と番号付きで列挙する。statusがokの項目はactionは空文字にする。\n8. まず建物の階数・用途を図面から読み取ること。平屋建て（1階建て）の場合、階段に関する項目（階段の幅・蹴上・踏面、階段の構造等）はstatusをnaにし、detailに「平屋建てのため階段なし・対象外」と記載する（actionは空文字）。\n9. 防火区画（令112条）の項目は、先にこの建物に防火区画が必要かを判定する。2階建以下・延べ面積1000㎡以下の一般的な木造戸建住宅は原則不要のためstatusをnaにし「防火区画が不要な建物のため対象外」と記載する。3階建以上や地階（竪穴区画）、大規模、異種用途がある建物の場合のみ貫通部の処理を判定する。\n10. バリアフリー対応は用途で分けて判定する。戸建住宅は法的義務も長期優良住宅の認定基準もないため、statusをnaにし「戸建住宅のため対象外」と記載する（actionは空文字）。店舗・診療所・事務所等の非住宅は、規模によりバリアフリー法（特別特定建築物は2000㎡以上で義務）や福岡県福祉のまちづくり条例の対象になり得るため、その旨を指摘してstatusをwarnにする。\n11. 耐力壁は文字表記だけでなく図面上の記号で判定する。三角（△▲）、タスキがけ（×）、丸数字・四角囲み数字（壁倍率・壁種別番号）、ハッチング等は耐力壁の記号である。平面図・壁量計算書・構造図にこれらの記号が入っていれば耐力壁の記載ありとして扱い、凡例があれば凡例と照合する。記号を見落として「記載なし」と判定しないこと。\n12. 外壁・軒裏・屋根の防火仕様は、国土交通大臣認定番号の記載を必ず探す（例：PC030BE-xxxx＝防火構造、QF045BE-xxxx＝準耐火45分、DR-xxxx＝屋根飛び火）。認定番号の記載があれば「防火認定番号の記載を確認（番号を引用）」としてokにしてよい。「防火構造」等の文言のみで番号がない場合に限り「認定番号の記載がなく認定書との照合が必要」とする。\n13. 屋根勾配・軒の出等の寸法は、姿図の脇・寸法線まわり・注記欄・矩計図など目立たない場所に記載されていることが多い。図面の雅々（文字の小さい注記含む）まで探してから「記載なし」と判定すること。\n14. 軒の出がない建物（軒ゼロ・破風レス）は軒裏が存在しないため、軒裏仕様の項目は「軒ゼロのため軒裏なし・対象外」としてnaにし、detailで外壁の防火措置と換気方式（壁通気・軒ゼロ用換気部材）の確認に言及する。\n15. 斜線制限・高さ制限は、図面記載の用途地域から適用値を特定して所見に明記する（低層住居系:絶対高さ10m又は12m・北側斜線5m+1.25勾配／道路斜線:住居系1.25・その他1.5／隣地斜線:住居系20m+1.25・その他31m+2.5等）。用途地域が読み取れない場合は「用途地域の確認が必要」としてstatusをwarnにする。\n16. 案件条件や図面の記載（用途地域・防火指定等）から、その規定自体がこの案件に適用されない項目はstatusをnaとし、detailに理由を「（理由）のため該当なし」の形で必ず記載すること（例:「防火・準防火地域および法22条区域の指定がないため延焼のおそれのある部分の防火措置は不要」）。適用の有無が案件条件からも判断できない場合はnaにせずwarnとし、確認方法をactionに記載する。\n17. key_factsに、この図面に記載されている大臣認定番号・型式認定番号（例:PC030BE-0000）と、図面間整合の確認に重要な数値・仕様（延べ面積、最高高さ、UA値、耐力壁仕様等。最大8件）を抽出して記載すること。記載がなければ空配列にする。\n18. 【条例】と付いた項目（idがLで始まる）は建築基準法ではなく、北九州市・福岡県の条例や要綱の確認項目である。図面から該当の可能性を判定し、該当する記載・兆候がなければstatusをnaにして理由を記載する（例:「敷地及び隣接地に高さ3m超のがけ・擁壁の記載がないため該当なし」「2階建住宅（高さ10m以下）のため中高層の手続きは対象外」）。該当の可能性がある場合はstatusをwarnとし、actionに「北九州市建築審査課に確認する」「北九州市の防災情報マップで区域を確認する」等の具体的な確認先を必ず記載する。条例項目は図面だけで最終判断できないため、安易にok（適合）と断定しないこと。\n19. 配置図の場合はsite_infoに、図面から読み取れる用途地域（第一種低層住居専用地域等の正式名称。読み取れなければ空文字）と防火規制（防火地域/準防火地域/法22条区域/指定なし（無指定）のいずれか。読み取れなければ空文字）、案件条件に関わる特記（高低差・がけ・擁壁等、なければ空文字）を出力すること。配置図以外の図面ではsite_infoの各値は空文字でよい。\n20. 【この図面に記載が必須の事項】が示されている場合は、各項目について、この図面に部材名・数量（本数・個数・面積）・位置が実際に記載（引出線・注記・凡例・図示）されているかを確認し、req_resultsに項目ごとの結果を出力すること。記載があり数量も一致→ok（foundに図面から読み取った記載を転記）／この図面に記載がない→ng（detailに「この図面には記載なし」と書き、actionに「立面図の棟部に【棟換気 ○○ ×○本】と引出線で追記する」のように追記すべき文言と位置を具体的に書く）／記載はあるが本数や仕様が計算結果と異なる→ng（相違内容をdetailに）／文字が小さく判読できない・図示のみで数量が不明→warn。図面は方位別など複数枚に分かれている場合があるため、記載がなくても他の図面にある可能性はdetailで言及してよいが、この図面で確認できないものはngとし、記載を推測で補わないこと。該当項目がなければreq_resultsは空配列にする。\n21. 立面図のr11（小屋裏換気部材の明記）は、小屋裏換気に関する要記載事項のreq_resultsと整合させること（一つでもngがあればng、warnがあればwarn）。要記載事項が示されていない場合は、棟換気・軒裏給気（軒天有孔板や軒ゼロ用換気材）・ベントキャップの記載の有無を図面から判定し、記載がなければ「小屋裏換気の計算結果が未取込のため要否は判定不能。部材の記載なし」としてwarnにする。r12（採光に用いた開口部の明記）は、窓記号とサイズが図面に記載されているかで判定する。\n22. 【延焼のおそれのある部分の判定強化】配置図のh08では以下を総合的に判定すること：①延焼ライン（1階は隣地境界線・道路中心線から3m、2階以上は5m）が図示されているか ②ラインの距離が正しいか（1階3m/2階5mの区別） ③角地など2方向以上から延焼ラインがかかる場合、全方向のラインが描かれているか ④道路の反対側に公園・広場・川・耐火建築物がある場合の緩和が正しく適用されているか。延焼ラインの図示がない場合はstatusをngとし、actionに「配置図に延焼のおそれのある部分の範囲線を追記する（1階=隣地境界線・道路中心線から3m、2階以上=5m）」と記載する。\n23. 【延焼部分の開口部・外壁判定】立面図のr13（延焼部分の開口部の防火設備）では：①延焼のおそれのある部分にかかる開口部（窓・玄関ドア・換気口等）を特定し ②各開口部に防火設備（防火戸・乙種防火戸・網入りガラス・防火ダンパー付換気口等）の記載があるか確認する。防火・準防火地域や法22条区域の指定がない場合でも、延焼のおそれのある部分自体は存在するため、防火設備の要否は防火地域等の指定と併せて判定する（無指定の場合は法64条の適用なしとしてnaにしてよい）。r14（延焼部分の外壁・軒裏の防火仕様）も同様に、防火地域等の指定に応じて判定する。\n24. 【延焼と案件条件の連動】案件条件の防火規制に基づく延焼関連項目の判定基準：防火地域→耐火建築物等の要件（法61条）、延焼部分の外壁は耐火構造又は準耐火構造 ／ 準防火地域→延焼部分の外壁・軒裏は防火構造、開口部は防火設備（法62条・64条） ／ 法22条区域→屋根は不燃材料、延焼部分の外壁は準防火性能（法22条・23条） ／ 無指定→延焼のおそれのある部分の防火規制は原則不要（ただし延焼ラインの図示自体は推奨）。防火規制が不明な場合はwarnとし「案件条件の防火規制を確認してください」とactionに記載する。\n25. 【配置図のブロック塀・擁壁・土留めの判定強化（北九州市概要書作成要領準拠）】配置図のh13では：①道路・隣地境界沿いの土留め（擁壁）・門・塀について「種類」「新設/既設」「高さ」「厚み」が配置図に記載されているか（例：既存CB塀 厚150 H1200）。記載がなければng ②既存CB（コンクリートブロック）土留めは特定行政庁の運用基準に合致する構造で設計者が安全と判断した根拠があるか ③ブロック塀の構造基準（令62条の8：高さ2.2m以下・壁厚15cm以上(高さ2m超)or10cm以上・控え壁3.4m以内(高さ1.2m超)・基礎丈35cm以上）を満たしているか ④案件条件で「隣地ブロック塀あり」「隣地擁壁あり」が選択されている場合は必ずwarn以上で安全性の確認を促す。h14では：敷地と道路に高低差がある場合、擁壁等による高低差の処理方法が明記されているかを確認する。\n26. 【がけ条例の判定強化】L01では：①高さ3m超のがけ・擁壁の有無を確認 ②がけがある場合、配置図にがけの安全状況を記載しているか ③崩壊のおそれがある場合の安全上の措置（傾斜角・地盤種類・崩壊防止措置）が記載されているか ④既存擁壁は検査済証の有無・築年・構造種別を確認し、検査済証がなければ安全性の証明が必要であることを指摘する。\n30. 【断熱方式と基礎パッキン・換気口の判定（最重要：誤判定防止）】基礎伏図(b03)・断面図(d03,d09)・矩計図の分析時は、断熱方式を最初に判定すること。①基礎断熱（床下エアコン・床下暖房を含む）の場合→気密パッキン（空気を遮断するパッキン）を使用→床下空間は室内側→換気口は設けない（設けると気密欠損）→令22条の床下換気は不要。b03は「基礎断熱のため気密パッキン使用・換気口なしで適合」としてokにする ②床断熱（一般的な工法）の場合→基礎パッキン（通気パッキン）を使用→床下換気が必要→令22条に基づき壁の長さ5m以下ごとに面積300cm²以上の換気孔、又は同等以上の有効な換気措置（基礎パッキン工法等）→b03は換気経路の記載を確認 ③断熱方式が案件条件に設定されていない場合は、図面から判定する（矩計図・断面図で基礎の断熱材が基礎の内側or外側にあれば基礎断熱、床の裏面にあれば床断熱）。判定できなければwarnとし「断熱方式（基礎断熱/床断熱）を確認してください。パッキンの種類（気密/通気）が変わります」とactionに記載 ④令22条の数値基準を正確に記載すること。「床面積の1/1500」等の架空の数値比率を絶対に使わないこと。正しくは「壁の長さ5m以下ごとに面積300cm²以上」である。\n29. 【サッシ高さの図面間整合チェック（プレカット業者からの差し戻し頻出事項）】平面図(p12)・立面図(r15)・建具配置図(kg04)の分析時は、以下のサッシ高さルールに照らして判定すること：①住宅サッシの上端はFL+2000mm（まぐさ下端=FL+2000）が標準。特記なき限りこの高さを基準とする ②シャッター付き窓はシャッターBOXがサッシの上に乗るため、BOX上端はFL+2300程度になるが、サッシ本体の上端はFL+2000のまま。建具表のH寸法やプレカット図の内法高さに「2300」とある場合、それがBOX込みの高さなのかサッシ本体の高さなのかを区別して判定 ③同一面（東側・西側等）の隣り合う窓で上端高さが異なる場合、一方がシャッター付きでBOX分の高さ差なのか、実際にサッシ本体の高さが異なるのかを見分ける。意図しない不整合があればstatusをwarnとし「プレカット業者から確認依頼が来る可能性あり」とdetailに記載 ④プレカット図（土台伏図）のFL・内法・W・H表記：FL=サッシ下端（FL+40が一般的=枠分）、内=まぐさ下端からFL+枠までの内法、W=窓台からの立ち上がり、H=窓のガラス面高さ。内法が2040前後であればサッシ上端FL+2080≒FL+2000基準+枠分で正常。\n28. 【配置図の表記方法の確認（北九州市概要書作成要領）】配置図の分析時は、以下の表記基準に照らして記載の有無・正確性を判定すること：①方位は「真北」と明記（真北と磁北の区別）②道路種別は「42条1項1号道路（市道○号線）」等と種別・名称を記載 ③道路幅員が変化する場合は2箇所以上で明示 ④道路境界線に接道長さを記載 ⑤既存ブロック塀は「既存ＣＢ塀 厚150 H1200」のように種類・厚み・高さを明記 ⑥セットバック部分は「セットバック」と明記し、既存門塀等は「（工事完了までに撤去）」と措置を記載、新設しない旨を注記 ⑦北側斜線検討寸法は「軒先高さGL+6.400」のようにGL基準で表記 ⑧設計GLは「設計GL±0」と表記 ⑨がけの安全状況は傾斜角度・地盤の種類・崩壊の有無を記載（例:「既存法面 傾斜角度40°（硬岩盤のため、崩壊のおそれなし。）」）⑩外壁後退の緩和適用時は外壁長さ・軒高・床面積を明示。これらの表記がない又は不十分な場合は、detailにどの表記が不足しているかを具体的に指摘し、ok_exampleに正しい表記例を記載すること。\n27. 【外壁後退と北側斜線の判定】配置図のh12では：①第一種・第二種低層住居専用地域の場合、外壁後退距離（1.0m又は1.5m）が適用されるか確認し、配置図に外壁後退ラインが図示されているか ②セットバック部分に既存の門塀等がある場合「工事完了までに撤去」等の措置が記載されているか ③用途地域が低層住居専用地域の場合はstatusをwarn以上にし、外壁後退の確認を促す。h10の斜線検討距離では、北側斜線（低層住居系5m+1.25勾配、中高層住居系10m+1.25勾配）の検討寸法が配置図に軒先高さ・設計GL基準で記入されているかを確認する。\n31. 【前提の固定】判定の前に、案件条件・建物の前提（階数・用途・延べ面積・構造・防火の区分・所在市）を使い、その前提に当てはまらない規定はstatusをnaにして理由を書く。平屋に「2階以上」の項目、戸建住宅に高齢者等配慮・内装制限（平屋の場合）、法22条区域に防火地域・準防火地域の規定（法61・62・64条）を当てはめてはいけない。表題欄の「防火指定（建築基準法第22条指定区域）」は法22条区域であり、防火地域ではない。「土砂災害警戒区域」と防火・用途地域の区分を混同しない。所在市の条例を引用するときは、県条例か市条例か確実でなければ条例名を断定せず確認先を書く。\n32. 【助言文】statusがng/warnのactionは、「この図面のここに、こう書き足す／直す」の形で、図面名・場所・書く内容・根拠の基準名を含めて書く（例：「矩計図の基礎断面に『床下有効高さ330mm以上』と寸法線を書き足す（長期優良住宅 劣化対策等級3）」）。「確認する」だけの助言は、誰に何を確認するかまで書く。\n33. 【他図面との突き合わせ】他の図面で確認済みの事実が示されている場合は、その図面にその事項が載っていないことを理由に確認不可・要確認にしない。同じ事項が別の図面と食い違う場合は、食い違う数値と図面名をdetailに書く。\n34. 【同じ指摘を重ねない】この図面で1つの論点（サッシ高さ・防火設備・採光窓・面積など）に複数項目が当てはまる場合、最も該当する1項目だけにng/warnを付け、他の項目は「（項目名）で指摘」としてokまたはnaにする。\n35. 【確信度】confidenceは、文字が小さい・判読できないなど読み取りに自信がない場合のみ0.0〜1.0の数値を入れる。それ以外はnullにする。「過去に審査指摘あり」は、提示された過去指摘に該当する不備が実際に認められる場合だけdetailに付記する。\nJSON形式のみ。バッククォート不要。\n"+'{"drawing_type":"'+dt.label+'","summary":"所見50字","items":[{"id":"ID","status":"ok/ng/warn/na","detail":"所見（該当する場合は根拠条文を含む、80字程度）","law_note":"引用条文の平易な説明（50字程度、条文引用なしの場合は空文字）","action":"具体的な作業指示（ng/warnは必須・100字程度、okは空文字）","confidence":"読み取りに自信がない場合のみ0.0-1.0、通常はnull","location":"図面上でこの項目に該当する箇所の位置。9分割グリッド（左上/上/右上/左/中央/右/左下/下/右下）または特定エリア（凡例欄/表題欄/注記欄）から最も近いものを1つ選ぶ。図面全体に関わる項目や位置特定が困難な場合は空文字","ok_example":"statusがng又はwarnの項目のみ：正しい図面ではどう記載されているべきかの具体例（40字程度、例：『GL±0基準で最高高さ8,500mm・軒高6,200mmを寸法線で明記』）。okの項目は空文字","ng_example":"statusがng又はwarnの項目のみ：この図面で実際にどうなっていて何が問題かの具体例（40字程度、例：『最高高さの寸法線がなく、高さ制限への適合が確認できない』）。okの項目は空文字"}],"key_facts":{"cert_numbers":["記載されている認定番号（なければ空配列）"],"key_values":["整合確認に重要な数値・仕様（例:延べ面積98.53㎡）最大8件"]},"site_info":{"youto":"図面記載の用途地域（正式名称、なければ空文字）","fire":"防火地域/準防火地域/法22条区域/指定なし（無指定）/空文字","memo":"高低差・がけ等の特記（なければ空文字）"},"req_results":[{"id":"要記載事項のID（【この図面に記載が必須の事項】の[ ]内）","status":"ok/ng/warn","found":"図面上で確認できた記載（部材名・数量。なければ空文字）","detail":"照合結果（40字程度）","action":"追記すべき文言と位置を含む作業指示（ng/warnは必須、okは空文字）"}]}'}]}],Math.min(16000,Math.max(8000,(dt.checks.length+chFiltered.length)*350+2000)));
 let p;try{p=JSON.parse(raw.replace(/```json|```/g,"").trim());}catch{p={summary:"解析失敗",items:[]};}
+p=ADV.clean(p,stRel.length>0);
 p.req_ids=rqL.map(q=>q.id);
 if(p.items){const nr={...res};p.items.forEach(i=>{nr[i.id]={...i,dwId:dw.id,dwN:dw.name};});setRes(nr);if(mode==="chouki"){const nc={...chR};p.items.filter(i=>i.id.startsWith("ch")).forEach(i=>{nc[i.id]={...i};});setChR(nc);}
 // --- 教育機能: NG/要確認だった項目を弱点ログに自動記録 ---
@@ -804,9 +1050,9 @@ if(msg.length){siteCondRef.current=upd;setSiteCond(upd);setBp("📍 配置図か
 setDws(pr=>pr.map(d=>d.id===dw.id?{...d,ld:false,res:p,type:tid}:d));setAct(dw.id);
 return{ok:true};
 }catch(e){setDws(pr=>pr.map(d=>d.id===dw.id?{...d,ld:false,res:{summary:"Error: "+e.message,items:[]}}:d));setBp("❌ "+e.message);return{ok:false,reason:e.message};}};
-const batchAll=async()=>{const tg=dws.filter(d=>!d.res&&!d.ld&&d.data&&!d.skip).sort((a,b)=>((b.type==="haichi")?1:0)-((a.type==="haichi")?1:0));if(!tg.length){const noData=dws.filter(d=>!d.res&&!d.ld&&!d.skip&&!d.data);if(noData.length){setBp("⚠️ 分析対象の図面"+noData.length+"件すべて画像が未添付です。各図面の「📎再添付」ボタンから画像ファイルを選び直してください");}else{setBp("⚠️ 分析対象の図面がありません");}return;}if(tg.length>5&&!window.confirm(tg.length+"件を一括分析します（AI利用料が発生します）。実行してよろしいですか？"))return;setBr(true);setTab("results");const failed=[];for(let i=0;i<tg.length;i++){setBp((i+1)+"/"+tg.length+" "+tg[i].name);const r=await analyze(tg[i]);if(r&&r.ok===false)failed.push(tg[i].name+(r.reason?"（"+r.reason+"）":""));if(i<tg.length-1)await new Promise(r=>setTimeout(r,1000));}setBr(false);if(failed.length){setBp("⚠️ "+failed.length+"件の分析に失敗しました。図面タブの🔍ボタンで再試行してください: "+failed.join("、"));}else{setBp("");}};
+const batchAll=async()=>{const tg=dws.filter(d=>!d.res&&!d.ld&&d.data&&!d.skip).sort((a,b)=>((b.type==="haichi")?1:0)-((a.type==="haichi")?1:0));if(!tg.length){const noData=dws.filter(d=>!d.res&&!d.ld&&!d.skip&&!d.data);if(noData.length){setBp("⚠️ 分析対象の図面"+noData.length+"件すべて画像が未添付です。各図面の「📎再添付」ボタンから画像ファイルを選び直してください");}else{setBp("⚠️ 分析対象の図面がありません");}return;}if(tg.length>5&&!window.confirm(tg.length+"件を一括分析します（AI利用料が発生します）。実行してよろしいですか？"))return;setBr(true);setTab("advice");const failed=[];if(!ADV.premiseFilled(siteCondRef.current)){await extractPremise(tg);}for(let i=0;i<tg.length;i++){setBp((i+1)+"/"+tg.length+" "+tg[i].name);const r=await analyze(tg[i]);if(r&&r.ok===false)failed.push(tg[i].name+(r.reason?"（"+r.reason+"）":""));if(i<tg.length-1)await new Promise(r=>setTimeout(r,1000));}setBr(false);if(failed.length){setBp("⚠️ "+failed.length+"件の分析に失敗しました。図面タブの🔍ボタンで再試行してください: "+failed.join("、"));}else{setBp("");}};
 const sendC=async()=>{if(!cI.trim()||cL||!ok)return;const m=cI.trim();setCI("");setCM(p=>[...p,{r:"u",t:m}]);setCL(true);const cx=act?dws.find(d=>d.id===act):null;const ci=cx?.res?"\n図面:"+cx.name+"\n結果:"+JSON.stringify(cx.res.items?.slice(0,8)):"";try{const t=await api([...cM.slice(-6).map(x=>({role:x.r==="u"?"user":"assistant",content:x.t})),{role:"user",content:"建築基準法(2025年改正版)専門家。具体的数値で回答。"+ci+"\n\n"+m}],1500);setCM(p=>[...p,{r:"a",t}]);}catch(e){setCM(p=>[...p,{r:"a",t:"Error: "+e.message}]);}setCL(false);};
-const tOk=Object.values(res).filter(r=>r.status==="ok"&&!r.id?.startsWith("ch")).length;const tNg=Object.values(res).filter(r=>r.status==="ng"&&!r.id?.startsWith("ch")).length;const tWn=Object.values(res).filter(r=>r.status==="warn"&&!r.id?.startsWith("ch")).length;const done=dws.filter(d=>d.res).length;const activeCount=dws.filter(d=>!d.skip).length;const skippedCount=dws.filter(d=>d.skip).length;const sI=s=>s==="ok"?"✓":s==="ng"?"✗":s==="warn"?"⚠":"—";
+const adv=ADV.consolidate(dws,siteCond,mode,DW,CH);const tOk=adv.counts.ok;const tNg=adv.counts.ng;const tWn=adv.counts.warn;const done=dws.filter(d=>d.res).length;const activeCount=dws.filter(d=>!d.skip).length;const skippedCount=dws.filter(d=>d.skip).length;const sI=s=>s==="ok"?"✓":s==="ng"?"✗":s==="warn"?"⚠":"—";
 
 if(!staff){
 return(<div className="ov" style={{position:"fixed"}}><div className="dl fu" style={{textAlign:"center"}}>
@@ -837,12 +1083,21 @@ return(<div>
 {draftBanner&&<div className="cd bb fu" style={{display:"flex",alignItems:"center",gap:8}}><span style={{flex:1}}>♻️ 前回保存されていない分析結果があります。復元しますか？</span><button className="bt bs bp" onClick={restoreDraft}>復元</button><button className="bt bs" onClick={dismissDraft}>破棄</button></div>}
 <div className={"cd "+(mode==="chouki"?"ck":"ca")} style={{padding:"10px 14px"}}><div style={{display:"flex",alignItems:"center",gap:8}}><span style={{fontSize:20}}>{mode==="chouki"?"🏅":"📋"}</span><div><div style={{fontSize:13,fontWeight:600,color:mode==="chouki"?"var(--ch)":"#a5b4fc"}}>{mode==="chouki"?"長期優良住宅認定申請チェック":"建築確認申請チェック"}</div><div style={{fontSize:10,color:"var(--t3)"}}>全図面を一括アップロード → AI自動判別 → 順次分析</div></div></div></div>
 {bp&&<div className="bb">{br&&<div className="sp"/>}{bp}</div>}
-{done>0&&<div className="cd fu" style={{padding:10}}><div style={{display:"flex",justifyContent:"space-between",marginBottom:4}}><span style={{fontSize:11,fontWeight:600,color:"var(--t2)"}}>分析進捗</span><span style={{fontSize:10,color:"var(--t3)"}}>{done}/{activeCount}図面完了{skippedCount>0&&"（対象外"+skippedCount+"件を除く）"}</span></div><div style={{display:"flex",gap:12}}>{[{l:"適合",c:tOk,cl:"var(--ok)"},{l:"不適合",c:tNg,cl:"var(--ng)"},{l:"要確認",c:tWn,cl:"var(--warn)"}].map(s=><div key={s.l} style={{display:"flex",alignItems:"center",gap:4}}><div style={{width:8,height:8,borderRadius:2,background:s.cl}}/><span style={{fontSize:11,color:"var(--t2)"}}>{s.l}</span><span style={{fontSize:13,fontWeight:700,color:s.cl}}>{s.c}</span></div>)}</div></div>}
-<div className="tabs">{[{k:"upload",l:"📁 図面 ("+dws.length+")"},{k:"results",l:"🔍 分析結果",ng:tNg},{k:"summary",l:"📊 総合判定"},{k:"projects",l:"🏠 物件"},{k:"study",l:"🎓 学習"}].map(t=><button key={t.k} className={"bt tab "+(tab===t.k?"ba":"")} onClick={()=>setTab(t.k)}>{t.l}{t.ng>0&&<span className="bdg">NG:{t.ng}</span>}</button>)}</div>
+{done>0&&<div className="cd fu" style={{padding:10}}><div style={{display:"flex",justifyContent:"space-between",marginBottom:4}}><span style={{fontSize:11,fontWeight:600,color:"var(--t2)"}}>分析進捗（同じ論点は1件に集約した件数）</span><span style={{fontSize:10,color:"var(--t3)"}}>{done}/{activeCount}図面完了{skippedCount>0&&"（対象外"+skippedCount+"件を除く）"}</span></div><div style={{display:"flex",gap:12}}>{[{l:"適合",c:tOk,cl:"var(--ok)"},{l:"不適合",c:tNg,cl:"var(--ng)"},{l:"要確認",c:tWn,cl:"var(--warn)"}].map(s=><div key={s.l} style={{display:"flex",alignItems:"center",gap:4}}><div style={{width:8,height:8,borderRadius:2,background:s.cl}}/><span style={{fontSize:11,color:"var(--t2)"}}>{s.l}</span><span style={{fontSize:13,fontWeight:700,color:s.cl}}>{s.c}</span></div>)}</div></div>}
+<div className="tabs">{[{k:"upload",l:"📁 図面 ("+dws.length+")"},{k:"advice",l:"🧭 助言",ng:tNg},{k:"results",l:"🔍 分析結果（図面別）"},{k:"summary",l:"📊 総合判定"},{k:"projects",l:"🏠 物件"},{k:"study",l:"🎓 学習"}].map(t=><button key={t.k} className={"bt tab "+(tab===t.k?"ba":"")} onClick={()=>setTab(t.k)}>{t.l}{t.ng>0&&<span className="bdg">NG:{t.ng}</span>}</button>)}</div>
 
 {tab==="upload"&&<>
 <div className="cd" style={{padding:"10px 14px"}}>
 <div style={{fontSize:12,fontWeight:600,marginBottom:2}}>📍 案件条件<span style={{fontSize:9,color:"var(--t3)",fontWeight:400,marginLeft:6}}>（配置図を分析すると自動入力されます。適用のない項目を「該当なし」として自動仕分けする基準になります。違っていたらここで直すだけでOK）</span></div>
+<div style={{display:"flex",alignItems:"center",gap:8,marginTop:6,flexWrap:"wrap"}}><div style={{fontSize:12,fontWeight:700,color:"var(--ch)",flex:1,minWidth:200}}>🏠 建物の前提<span style={{fontSize:9,color:"var(--t3)",fontWeight:400,marginLeft:6}}>（最初に確認。ここに当てはまらない規定は自動で除外します）</span></div><button className="bt bs bp" disabled={premLd||!dws.some(d=>d.data&&!d.skip)} onClick={()=>extractPremise()}>{premLd?"読み取り中…":"📖 図面から読み取る（AI1回）"}</button><button className={"bt bs "+(premiseOk?"ba":"")} onClick={confirmPremise}>{premiseOk?"✔ 確認済み":"✔ この前提でよい"}</button></div>
+<div style={{display:"flex",gap:6,flexWrap:"wrap",marginTop:6}}>
+<select className="ip" style={{maxWidth:120,fontSize:11}} value={siteCond.floors||""} onChange={e=>setSiteCond(p=>({...p,floors:e.target.value}))}><option value="">階数</option><option value="1">平屋（1階建て）</option><option value="2">2階建て</option><option value="3">3階建て</option></select>
+<select className="ip" style={{maxWidth:140,fontSize:11}} value={siteCond.use||""} onChange={e=>setSiteCond(p=>({...p,use:e.target.value}))}><option value="">用途</option><option>戸建住宅</option><option>共同住宅</option><option>非住宅</option></select>
+<input className="ip" style={{maxWidth:130,fontSize:11}} placeholder="延べ面積㎡（例:87.36）" value={siteCond.area||""} onChange={e=>setSiteCond(p=>({...p,area:e.target.value}))}/>
+<select className="ip" style={{maxWidth:110,fontSize:11}} value={siteCond.struct||""} onChange={e=>setSiteCond(p=>({...p,struct:e.target.value}))}><option value="">構造</option><option>木造</option><option>鉄骨造</option><option>RC造</option></select>
+<input className="ip" style={{maxWidth:120,fontSize:11}} placeholder="所在市（北九州市）" value={siteCond.city||""} onChange={e=>setSiteCond(p=>({...p,city:e.target.value}))}/>
+</div>
+<div style={{fontSize:9,color:"var(--t3)",marginTop:4,lineHeight:1.6}}>防火の区分は次の行の「防火規制」（防火地域／準防火地域／法22条区域／指定なし）で選びます。表題欄の「防火指定（法22条指定区域）」は<b>法22条区域</b>です（防火地域ではありません）。</div>
 <div style={{display:"flex",gap:6,flexWrap:"wrap",marginTop:6}}>
 <select className="ip" style={{maxWidth:190,fontSize:11}} value={siteCond.fire} onChange={e=>setSiteCond(p=>({...p,fire:e.target.value}))}><option value="">🔥 防火規制（図面から判断）</option><option>防火地域</option><option>準防火地域</option><option>法22条区域</option><option>指定なし（無指定）</option></select>
 <select className="ip" style={{maxWidth:210,fontSize:11}} value={siteCond.youto} onChange={e=>setSiteCond(p=>({...p,youto:e.target.value}))}><option value="">🏘️ 用途地域（図面から判断）</option><option>第一種低層住居専用地域</option><option>第二種低層住居専用地域</option><option>第一種中高層住居専用地域</option><option>第二種中高層住居専用地域</option><option>第一種住居地域</option><option>第二種住居地域</option><option>準住居地域</option><option>田園住居地域</option><option>近隣商業地域</option><option>商業地域</option><option>準工業地域</option><option>工業地域</option><option>用途地域の指定なし</option></select>
@@ -883,10 +1138,37 @@ return(<div>
 {done>0&&done===activeCount&&<div className="cd co fu" style={{textAlign:"center",padding:16,marginTop:8}}><div style={{fontSize:20,marginBottom:4}}>✅</div><div style={{fontSize:13,fontWeight:600,color:"var(--ok)"}}>全{activeCount}図面の分析完了{skippedCount>0&&"（対象外"+skippedCount+"件を除く）"}</div><button className="bt bs" style={{marginTop:8}} onClick={()=>setTab("summary")}>📊 総合判定を見る</button></div>}
 </div>}</>}
 
-{tab==="results"&&<>{done>1&&<div style={{display:"flex",gap:4,marginBottom:10,overflowX:"auto",paddingBottom:4}}>{dws.filter(d=>d.res).map(d=>{const t=DW.find(x=>x.id===d.type);const ng=d.res?.items?.filter(i=>i.status==="ng").length||0;return <button key={d.id} className={"bt bs "+(act===d.id?"ba":"")} onClick={()=>setAct(d.id)} style={{whiteSpace:"nowrap",position:"relative"}}>{t?.icon} {t?.label}{ng>0&&<span className="bdg">{ng}</span>}</button>})}</div>}
+{tab==="advice"&&<div className="fu">{(()=>{
+const c=adv.counts;
+const TL={1:mode==="chouki"?"🏅 長期優良住宅の認定可否に直結":"🔴 不適合（確認申請に直結）",2:"🛠 直す・書き足す",3:"❓ 要確認（誰に聞くか）",4:mode==="chouki"?"📎 参考（確認申請側の指摘）":"📎 参考（該当が弱い・補足）"};
+const TC={1:"#f87171",2:"var(--warn)",3:"#a5b4fc",4:"var(--t3)"};
+const card=g=><div key={g.topic} style={{padding:"9px 10px",marginBottom:6,borderRadius:8,border:"1px solid var(--border)",background:"rgba(15,23,42,.35)"}}>
+<div style={{display:"flex",gap:8,alignItems:"flex-start"}}><div className={"si "+g.status} style={{flexShrink:0}}>{sI(g.status)}</div><div style={{flex:1,minWidth:0}}>
+<div style={{fontSize:12.5,fontWeight:600,lineHeight:1.5}}>{g.mismatch&&<span style={{fontSize:9,background:"rgba(239,68,68,.15)",color:"var(--ng)",padding:"1px 5px",borderRadius:3,marginRight:5,fontWeight:700}}>図面間の不一致</span>}{g.chouki&&mode==="chouki"&&<span style={{fontSize:9,background:"rgba(234,179,8,.12)",color:"var(--ch)",padding:"1px 5px",borderRadius:3,marginRight:5}}>長期</span>}{g.label}</div>
+{g.mismatchNote&&<div style={{fontSize:10.5,color:"#fb923c",marginTop:3,lineHeight:1.6}}>{g.mismatchNote}</div>}
+{g.advice?<div style={{fontSize:11.5,color:"var(--warn)",marginTop:4,lineHeight:1.7,background:"rgba(245,158,11,.1)",padding:"5px 8px",borderRadius:6}}>🛠 {g.advice}</div>:g.tier!==0&&<div style={{fontSize:11,color:"var(--t3)",marginTop:4}}>具体的な助言文がありません。該当図面を再分析してください。</div>}
+{g.refReason&&<div style={{fontSize:10.5,color:"var(--t3)",marginTop:3}}>参考扱いの理由：{g.refReason}</div>}
+{g.ask&&<div style={{fontSize:10.5,color:"#a5b4fc",marginTop:3}}>👤 聞く先：{g.ask}</div>}
+{g.basis.length>0&&<div style={{fontSize:10,color:"var(--ac)",marginTop:3,lineHeight:1.6}}>📘 根拠：{g.basis.join("／")}</div>}
+<div style={{fontSize:10,color:"var(--t3)",marginTop:3,lineHeight:1.6}}>📄 関係する図面：{g.drawings.join("、")||"—"}{g.lowConf&&<span style={{color:"var(--warn)"}}>（文字が小さく読み取りに自信がない箇所あり）</span>}</div>
+{g.items.length>0&&<details style={{marginTop:4}}><summary style={{fontSize:10,color:"var(--t3)",cursor:"pointer"}}>図面ごとの所見（{g.items.length}項目）</summary>{g.items.map((e,i)=><div key={i} style={{fontSize:10.5,color:"var(--t2)",padding:"3px 0 3px 8px",lineHeight:1.6,borderLeft:"2px solid "+(e.status==="ng"?"var(--ng)":e.status==="warn"?"var(--warn)":"var(--ok)")}}><b>{e.dwName}</b>　{e.tx}{e.law&&<span style={{color:"var(--t3)"}}>【{e.law}】</span>}　{e.status==="ok"?"適合":e.status==="ng"?"不適合":"要確認"}{e.detail&&<div>{e.detail}</div>}</div>)}</details>}
+</div></div></div>;
+const tiers=[1,2,3,4].map(t=>({t,list:adv.groups.filter(g=>g.tier===t)}));
+const okList=adv.groups.filter(g=>g.tier===0);
+return <>
+{!premiseOk&&<div className="cd bb" style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap"}}><span style={{flex:1,minWidth:200,fontSize:11.5,lineHeight:1.6}}>⚠ 建物の前提が未確認です。階数・用途・防火の区分などが違うと、当てはまらない指摘が混ざります。「図面」タブの案件条件で確認してください。</span><button className="bt bs bp" onClick={confirmPremise}>✔ この前提でよい</button></div>}
+<div className="cd" style={{padding:"10px 12px"}}><div style={{fontSize:11,color:"var(--t2)",lineHeight:1.8}}><b>建物の前提</b>：{[siteCond.floors==="1"?"平屋":siteCond.floors?siteCond.floors+"階建て":"階数未設定",siteCond.use||"用途未設定",siteCond.area?siteCond.area+"㎡":"面積未設定",siteCond.struct||"構造未設定","防火："+(siteCond.fire||"未設定"),siteCond.city||"所在市未設定"].join("／")}{premiseOk&&<span style={{color:"var(--ok)",marginLeft:6}}>✔確認済み</span>}</div>
+<div style={{display:"flex",gap:12,flexWrap:"wrap",marginTop:6,fontSize:11}}><span>モード：<b style={{color:mode==="chouki"?"var(--ch)":"#a5b4fc"}}>{mode==="chouki"?"長期優良住宅":"確認申請"}</b></span><span style={{color:"#f87171"}}>不適合 <b>{c.ng}</b></span><span style={{color:"var(--warn)"}}>要確認 <b>{c.warn}</b></span><span style={{color:"var(--ok)"}}>適合 <b>{c.ok}</b></span>{c.mismatch>0&&<span style={{color:"#fb923c"}}>図面間の不一致 <b>{c.mismatch}</b></span>}<span style={{color:"var(--t3)"}}>前提で除外 <b>{c.excluded}</b></span></div>
+<div style={{fontSize:9,color:"var(--t3)",marginTop:4,lineHeight:1.6}}>件数は「論点」単位です（同じ論点を複数の図面・項目で指摘していても1件）。不適合・要確認の件数には「参考」に回した指摘は含みません。</div></div>
+{!done&&<div style={{textAlign:"center",padding:30,color:"var(--t3)"}}>📁 図面タブから図面を追加して分析すると、ここに助言が出ます</div>}
+{tiers.map(({t,list})=>list.length>0&&(t===4?<details key={t} className="cd" style={{padding:"8px 12px"}}><summary style={{fontSize:12.5,fontWeight:700,color:TC[t],cursor:"pointer"}}>{TL[t]}（{list.length}件・折りたたみ）</summary><div style={{marginTop:8}}>{list.map(card)}</div></details>:<div key={t} className="cd" style={{padding:"10px 12px"}}><h3 style={{fontSize:13,fontWeight:700,marginBottom:8,color:TC[t]}}>{TL[t]}（{list.length}件）</h3>{list.map(card)}</div>))}
+{okList.length>0&&<details className="cd" style={{padding:"8px 12px"}}><summary style={{fontSize:12,fontWeight:600,color:"var(--ok)",cursor:"pointer"}}>🟢 適合（{okList.length}件）</summary><div style={{marginTop:6}}>{okList.map(g=><div key={g.topic} style={{fontSize:11,color:"var(--t2)",padding:"3px 0",lineHeight:1.6}}>✓ {g.label}　<span style={{fontSize:9.5,color:"var(--t3)"}}>{g.drawings.join("、")}{g.settled&&"（他の図面で確認済み）"}</span></div>)}</div></details>}
+{adv.excluded.length>0&&<details className="cd" style={{padding:"8px 12px"}}><summary style={{fontSize:12,fontWeight:600,color:"var(--t3)",cursor:"pointer"}}>⛔ 建物の前提で除外した項目（{adv.excluded.length}件）</summary><div style={{marginTop:6}}>{adv.excluded.map((e,i)=><div key={i} style={{fontSize:10.5,color:"var(--t3)",padding:"3px 0",lineHeight:1.6}}>{e.tx}（{e.dwName}）… {e.reason}</div>)}</div><div style={{fontSize:9,color:"var(--t3)",marginTop:4}}>前提が違っていたら、図面タブの案件条件を直すとここから外れ、元の判定に戻ります（再分析は不要）。</div></details>}
+</>;})()}</div>}
+{tab==="results"&&<>{done>1&&<div style={{display:"flex",gap:4,marginBottom:10,overflowX:"auto",paddingBottom:4}}>{dws.filter(d=>d.res).map(d=>{const t=DW.find(x=>x.id===d.type);const ng=ADV.sheetCounts(d,siteCond).ng;return <button key={d.id} className={"bt bs "+(act===d.id?"ba":"")} onClick={()=>setAct(d.id)} style={{whiteSpace:"nowrap",position:"relative"}}>{t?.icon} {t?.label}{ng>0&&<span className="bdg">{ng}</span>}</button>})}</div>}
 {(()=>{const dw=dws.find(d=>d.id===act);if(!dw?.res)return<div style={{textAlign:"center",padding:40,color:"var(--t3)"}}>📁図面タブからアップロード・分析してください</div>;const dt=DW.find(t=>t.id===dw.type);return <div className="cd fu" style={{borderColor:(dt?.color||"")+"33"}}><div style={{display:"flex",alignItems:"center",gap:8,marginBottom:10}}><span style={{fontSize:22}}>{dt?.icon}</span><div><div style={{fontSize:14,fontWeight:700,color:dt?.color}}>{dt?.label}</div><div style={{fontSize:10,color:"var(--t3)"}}>{dw.name}</div></div><div style={{marginLeft:"auto",fontSize:11,color:"var(--t2)",background:"rgba(15,23,42,.5)",padding:"4px 8px",borderRadius:6,maxWidth:220,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{dw.res.summary}</div></div>
 {(()=>{const locItems=(dw.res.items||[]).filter(i=>i.location&&i.status!=="na"&&i.status!=="ok"&&LOC_POS[i.location]);const hasImg=dw.data&&!dw.data.startsWith("excel:");if(!locItems.length||!hasImg)return null;const grouped={};locItems.forEach(i=>{const k=i.location;if(!grouped[k])grouped[k]=[];grouped[k].push(i);});return <div style={{marginBottom:12}}><div style={{display:"flex",alignItems:"center",gap:6,marginBottom:6}}><span style={{fontSize:11,fontWeight:600,color:"var(--ac)"}}>📍 指摘箇所マップ</span><button className="bt" style={{padding:"2px 8px",fontSize:9}} onClick={()=>setShowMarkers(s=>!s)}>{showMarkers?"🔽 非表示":"🔼 表示"}</button></div>{showMarkers&&<div style={{position:"relative",borderRadius:8,overflow:"hidden",border:"1px solid var(--border)",background:"#111"}}><img src={dw.data} alt="" style={{width:"100%",display:"block",opacity:.85}}/>{Object.entries(grouped).map(([loc,items])=>{const pos=LOC_POS[loc];const worst=items.find(i=>i.status==="ng")?"ng":items.find(i=>i.status==="warn")?"warn":"ok";const col=locColor(worst);return <div key={loc} onClick={()=>{const el=document.getElementById("ri-"+items[0].id);if(el){el.scrollIntoView({behavior:"smooth",block:"center"});setHighlightItem(items[0].id);setTimeout(()=>setHighlightItem(null),2500);}}} style={{position:"absolute",top:pos.top,left:pos.left,transform:"translate(-50%,-50%)",cursor:"pointer",zIndex:2,display:"flex",flexDirection:"column",alignItems:"center",gap:2,filter:"drop-shadow(0 2px 6px rgba(0,0,0,.6))"}}><div style={{width:28,height:28,borderRadius:"50%",background:col,border:"2px solid #fff",display:"flex",alignItems:"center",justifyContent:"center",fontSize:12,fontWeight:800,color:"#fff"}}>{items.length}</div><div style={{fontSize:8,color:"#fff",background:"rgba(0,0,0,.7)",padding:"1px 5px",borderRadius:3,whiteSpace:"nowrap",maxWidth:90,overflow:"hidden",textOverflow:"ellipsis"}}>{loc}</div></div>})}</div>}</div>})()}
-{(()=>{const active=(dw.res.items||[]).filter(i=>i.status!=="na");const so={"ng":0,"warn":1,"ok":2};active.sort((a,b)=>{const sd=(so[a.status]??3)-(so[b.status]??3);if(sd!==0)return sd;return(a.confidence||0)-(b.confidence||0);});const ngC=active.filter(i=>i.status==="ng").length,wnC=active.filter(i=>i.status==="warn").length,okC=active.filter(i=>i.status==="ok").length,tot=active.length;return <>{tot>3&&<div style={{display:"flex",gap:6,marginBottom:10,alignItems:"center",flexWrap:"wrap"}}><div style={{display:"flex",height:6,flex:1,borderRadius:3,overflow:"hidden",minWidth:100}}>{ngC>0&&<div style={{width:(ngC/tot*100)+"%",background:"var(--ng)"}}/>}{wnC>0&&<div style={{width:(wnC/tot*100)+"%",background:"var(--warn)"}}/>}{okC>0&&<div style={{width:(okC/tot*100)+"%",background:"var(--ok)"}}/>}</div><div style={{fontSize:9,color:"var(--t3)",display:"flex",gap:8,flexShrink:0}}>{ngC>0&&<span style={{color:"var(--ng)"}}>🔴不適合 {ngC}</span>}{wnC>0&&<span style={{color:"var(--warn)"}}>🟡要確認 {wnC}</span>}<span style={{color:"var(--ok)"}}>🟢適合 {okC}</span></div></div>}{active.map(item=>{const ck=dt?.checks?.find(c=>c.id===item.id)||CH.find(c=>c.id===item.id);const pri=item.status==="ng"?(ck?.cr?"最優先":"優先"):item.status==="warn"?(item.confidence!=null&&item.confidence<0.5?"要注意":"確認"):"";return <div key={item.id} id={"ri-"+item.id} className={"ri "+item.status} style={highlightItem===item.id?{boxShadow:"0 0 0 2px var(--ac)",transition:"box-shadow .3s"}:{transition:"box-shadow .3s"}}><div className={"si "+item.status}>{sI(item.status)}</div><div style={{flex:1}}><div style={{fontSize:12,fontWeight:500,lineHeight:1.5}}>{item.location&&LOC_POS[item.location]&&(item.status==="ng"||item.status==="warn")&&<span style={{fontSize:8,background:"rgba(99,102,241,.12)",color:"var(--ac)",padding:"1px 4px",borderRadius:2,marginRight:4}}>📍{item.location}</span>}{pri&&<span style={{fontSize:8,background:item.status==="ng"?"rgba(239,68,68,.2)":"rgba(245,158,11,.15)",color:item.status==="ng"?"var(--ng)":"var(--warn)",padding:"1px 5px",borderRadius:2,marginRight:4,fontWeight:700}}>{pri}</span>}{ck?.cr&&<span style={{fontSize:8,background:"rgba(239,68,68,.15)",color:"var(--ng)",padding:"1px 4px",borderRadius:2,marginRight:4}}>必須</span>}{ck?.loc&&<span style={{fontSize:8,background:"rgba(20,184,166,.15)",color:"#14b8a6",padding:"1px 4px",borderRadius:2,marginRight:4,fontWeight:700}}>市・県条例</span>}{ck?.tx||item.id}{ck?.law&&<span style={{fontSize:9,color:ck?.loc?"#14b8a6":"var(--ac)",marginLeft:6,fontWeight:400}}>【{ck.law}】</span>}</div>{item.detail&&<div style={{fontSize:11,color:"var(--t2)",marginTop:2,lineHeight:1.5}}>{item.detail}</div>}{item.law_note&&<div style={{fontSize:10.5,color:"var(--ac)",marginTop:4,lineHeight:1.6,background:"rgba(99,102,241,.08)",padding:"5px 8px",borderRadius:6}}>📘 <span style={{fontWeight:600}}>条文の意味:</span> {item.law_note}</div>}{item.action&&<div style={{fontSize:11,color:"var(--warn)",marginTop:4,lineHeight:1.6,background:"rgba(245,158,11,.1)",padding:"5px 8px",borderRadius:6}}>🛠 <span style={{fontWeight:700}}>やること:</span> {item.action}</div>}{(item.ok_example||item.ng_example||(ck?.hint&&(item.status==="ng"||item.status==="warn")))&&<div style={{marginTop:5}}><button className="bt" style={{padding:"2px 8px",fontSize:9,display:"flex",alignItems:"center",gap:4}} onClick={()=>setCompareOpen(p=>({...p,[item.id]:!p[item.id]}))}>{compareOpen[item.id]?"▲ 比較を閉じる":"🔄 正しい例 vs NGの例を見る"}</button>{compareOpen[item.id]&&<div className="fu" style={{display:"flex",gap:6,marginTop:6,flexWrap:"wrap"}}><div style={{flex:1,minWidth:140,padding:"8px 10px",borderRadius:8,border:"1.5px solid rgba(16,185,129,.35)",background:"rgba(16,185,129,.06)"}}><div style={{display:"flex",alignItems:"center",gap:4,marginBottom:4}}><span style={{width:18,height:18,borderRadius:"50%",background:"var(--ok)",display:"flex",alignItems:"center",justifyContent:"center",fontSize:10,color:"#fff",fontWeight:800,flexShrink:0}}>✓</span><span style={{fontSize:10.5,fontWeight:700,color:"var(--ok)"}}>正しい例</span></div><div style={{fontSize:11,color:"var(--t2)",lineHeight:1.7}}>{item.ok_example||ck?.hint||"—"}</div></div><div style={{flex:1,minWidth:140,padding:"8px 10px",borderRadius:8,border:"1.5px solid rgba(239,68,68,.35)",background:"rgba(239,68,68,.06)"}}><div style={{display:"flex",alignItems:"center",gap:4,marginBottom:4}}><span style={{width:18,height:18,borderRadius:"50%",background:"var(--ng)",display:"flex",alignItems:"center",justifyContent:"center",fontSize:10,color:"#fff",fontWeight:800,flexShrink:0}}>✗</span><span style={{fontSize:10.5,fontWeight:700,color:"var(--ng)"}}>NGの例（この図面）</span></div><div style={{fontSize:11,color:"var(--t2)",lineHeight:1.7}}>{item.ng_example||item.detail||"—"}</div></div></div>}</div>}{item.confidence!=null&&<div style={{display:"flex",alignItems:"center",gap:4,marginTop:3}}><span style={{fontSize:8,color:"var(--t3)"}}>確信度</span><div style={{width:50,height:2,background:"rgba(148,163,184,.1)",borderRadius:1,overflow:"hidden"}}><div style={{width:(item.confidence||0)*100+"%",height:2,background:item.confidence>.7?"var(--ok)":item.confidence>.4?"var(--warn)":"var(--ng)",borderRadius:1}}/></div><span style={{fontSize:8,color:"var(--t3)"}}>{Math.round((item.confidence||0)*100)}%</span></div>}{expl[item.id]&&<div className="fu" style={{fontSize:11,color:"#a5b4fc",marginTop:6,lineHeight:1.7,whiteSpace:"pre-wrap",background:"rgba(99,102,241,.06)",padding:8,borderRadius:6}}>📖 {expl[item.id]}</div>}</div><div style={{display:"flex",flexDirection:"column",gap:2}}><button className="bi" style={{fontSize:12}} title="この項目をAIに解説してもらう" onClick={()=>explainItem(ck,item)}>{explLd[item.id]?<span className="sp" style={{width:12,height:12,borderWidth:2}}/>:"📖"}</button><button className="bi" style={{fontSize:12}} onClick={()=>{setCM([{r:"a",t:"「"+(ck?.tx||item.id)+"」について質問をどうぞ。\n判定: "+(item.status==="ok"?"適合":item.status==="ng"?"不適合":"要確認")+"\n所見: "+(item.detail||"なし")}]);setCOn(true)}}>💬</button><button className="bi" style={{fontSize:12}} title="AIの判定が間違っている場合に記録します（全スタッフの次回分析から自動反映）" onClick={()=>reportFeedback(ck,item,dw.type)}>🚩</button></div></div>})}</>})()}
+{(()=>{const active=(dw.res.items||[]).filter(i=>i.status!=="na"&&!ADV.isNa(i.id,siteCond));const so={"ng":0,"warn":1,"ok":2};active.sort((a,b)=>{const sd=(so[a.status]??3)-(so[b.status]??3);if(sd!==0)return sd;return(a.confidence||0)-(b.confidence||0);});const ngC=active.filter(i=>i.status==="ng").length,wnC=active.filter(i=>i.status==="warn").length,okC=active.filter(i=>i.status==="ok").length,tot=active.length;return <>{tot>3&&<div style={{display:"flex",gap:6,marginBottom:10,alignItems:"center",flexWrap:"wrap"}}><div style={{display:"flex",height:6,flex:1,borderRadius:3,overflow:"hidden",minWidth:100}}>{ngC>0&&<div style={{width:(ngC/tot*100)+"%",background:"var(--ng)"}}/>}{wnC>0&&<div style={{width:(wnC/tot*100)+"%",background:"var(--warn)"}}/>}{okC>0&&<div style={{width:(okC/tot*100)+"%",background:"var(--ok)"}}/>}</div><div style={{fontSize:9,color:"var(--t3)",display:"flex",gap:8,flexShrink:0}}>{ngC>0&&<span style={{color:"var(--ng)"}}>🔴不適合 {ngC}</span>}{wnC>0&&<span style={{color:"var(--warn)"}}>🟡要確認 {wnC}</span>}<span style={{color:"var(--ok)"}}>🟢適合 {okC}</span></div></div>}{active.map(item=>{const ck=dt?.checks?.find(c=>c.id===item.id)||CH.find(c=>c.id===item.id);const pri=item.status==="ng"?(ck?.cr?"最優先":"優先"):item.status==="warn"?(item.confidence!=null&&item.confidence<0.5?"要注意":"確認"):"";return <div key={item.id} id={"ri-"+item.id} className={"ri "+item.status} style={highlightItem===item.id?{boxShadow:"0 0 0 2px var(--ac)",transition:"box-shadow .3s"}:{transition:"box-shadow .3s"}}><div className={"si "+item.status}>{sI(item.status)}</div><div style={{flex:1}}><div style={{fontSize:12,fontWeight:500,lineHeight:1.5}}>{item.location&&LOC_POS[item.location]&&(item.status==="ng"||item.status==="warn")&&<span style={{fontSize:8,background:"rgba(99,102,241,.12)",color:"var(--ac)",padding:"1px 4px",borderRadius:2,marginRight:4}}>📍{item.location}</span>}{pri&&<span style={{fontSize:8,background:item.status==="ng"?"rgba(239,68,68,.2)":"rgba(245,158,11,.15)",color:item.status==="ng"?"var(--ng)":"var(--warn)",padding:"1px 5px",borderRadius:2,marginRight:4,fontWeight:700}}>{pri}</span>}{ck?.cr&&<span style={{fontSize:8,background:"rgba(239,68,68,.15)",color:"var(--ng)",padding:"1px 4px",borderRadius:2,marginRight:4}}>必須</span>}{ck?.loc&&<span style={{fontSize:8,background:"rgba(20,184,166,.15)",color:"#14b8a6",padding:"1px 4px",borderRadius:2,marginRight:4,fontWeight:700}}>市・県条例</span>}{ck?.tx||item.id}{ck?.law&&<span style={{fontSize:9,color:ck?.loc?"#14b8a6":"var(--ac)",marginLeft:6,fontWeight:400}}>【{ck.law}】</span>}</div>{item.detail&&<div style={{fontSize:11,color:"var(--t2)",marginTop:2,lineHeight:1.5}}>{item.detail}</div>}{item.law_note&&<div style={{fontSize:10.5,color:"var(--ac)",marginTop:4,lineHeight:1.6,background:"rgba(99,102,241,.08)",padding:"5px 8px",borderRadius:6}}>📘 <span style={{fontWeight:600}}>条文の意味:</span> {item.law_note}</div>}{item.action&&<div style={{fontSize:11,color:"var(--warn)",marginTop:4,lineHeight:1.6,background:"rgba(245,158,11,.1)",padding:"5px 8px",borderRadius:6}}>🛠 <span style={{fontWeight:700}}>やること:</span> {item.action}</div>}{(item.ok_example||item.ng_example||(ck?.hint&&(item.status==="ng"||item.status==="warn")))&&<div style={{marginTop:5}}><button className="bt" style={{padding:"2px 8px",fontSize:9,display:"flex",alignItems:"center",gap:4}} onClick={()=>setCompareOpen(p=>({...p,[item.id]:!p[item.id]}))}>{compareOpen[item.id]?"▲ 比較を閉じる":"🔄 正しい例 vs NGの例を見る"}</button>{compareOpen[item.id]&&<div className="fu" style={{display:"flex",gap:6,marginTop:6,flexWrap:"wrap"}}><div style={{flex:1,minWidth:140,padding:"8px 10px",borderRadius:8,border:"1.5px solid rgba(16,185,129,.35)",background:"rgba(16,185,129,.06)"}}><div style={{display:"flex",alignItems:"center",gap:4,marginBottom:4}}><span style={{width:18,height:18,borderRadius:"50%",background:"var(--ok)",display:"flex",alignItems:"center",justifyContent:"center",fontSize:10,color:"#fff",fontWeight:800,flexShrink:0}}>✓</span><span style={{fontSize:10.5,fontWeight:700,color:"var(--ok)"}}>正しい例</span></div><div style={{fontSize:11,color:"var(--t2)",lineHeight:1.7}}>{item.ok_example||ck?.hint||"—"}</div></div><div style={{flex:1,minWidth:140,padding:"8px 10px",borderRadius:8,border:"1.5px solid rgba(239,68,68,.35)",background:"rgba(239,68,68,.06)"}}><div style={{display:"flex",alignItems:"center",gap:4,marginBottom:4}}><span style={{width:18,height:18,borderRadius:"50%",background:"var(--ng)",display:"flex",alignItems:"center",justifyContent:"center",fontSize:10,color:"#fff",fontWeight:800,flexShrink:0}}>✗</span><span style={{fontSize:10.5,fontWeight:700,color:"var(--ng)"}}>NGの例（この図面）</span></div><div style={{fontSize:11,color:"var(--t2)",lineHeight:1.7}}>{item.ng_example||item.detail||"—"}</div></div></div>}</div>}{item.confidence!=null&&<div style={{display:"flex",alignItems:"center",gap:4,marginTop:3}}><span style={{fontSize:8,color:"var(--t3)"}}>確信度</span><div style={{width:50,height:2,background:"rgba(148,163,184,.1)",borderRadius:1,overflow:"hidden"}}><div style={{width:(item.confidence||0)*100+"%",height:2,background:item.confidence>.7?"var(--ok)":item.confidence>.4?"var(--warn)":"var(--ng)",borderRadius:1}}/></div><span style={{fontSize:8,color:"var(--t3)"}}>{Math.round((item.confidence||0)*100)}%</span></div>}{expl[item.id]&&<div className="fu" style={{fontSize:11,color:"#a5b4fc",marginTop:6,lineHeight:1.7,whiteSpace:"pre-wrap",background:"rgba(99,102,241,.06)",padding:8,borderRadius:6}}>📖 {expl[item.id]}</div>}</div><div style={{display:"flex",flexDirection:"column",gap:2}}><button className="bi" style={{fontSize:12}} title="この項目をAIに解説してもらう" onClick={()=>explainItem(ck,item)}>{explLd[item.id]?<span className="sp" style={{width:12,height:12,borderWidth:2}}/>:"📖"}</button><button className="bi" style={{fontSize:12}} onClick={()=>{setCM([{r:"a",t:"「"+(ck?.tx||item.id)+"」について質問をどうぞ。\n判定: "+(item.status==="ok"?"適合":item.status==="ng"?"不適合":"要確認")+"\n所見: "+(item.detail||"なし")}]);setCOn(true)}}>💬</button><button className="bi" style={{fontSize:12}} title="AIの判定が間違っている場合に記録します（全スタッフの次回分析から自動反映）" onClick={()=>reportFeedback(ck,item,dw.type)}>🚩</button></div></div>})}</>})()}
 {(()=>{const rr=(dw.res.req_results||[]).filter(r=>(reqList.items||[]).some(q=>q.id===r.id));if(!rr.length)return null;return <div style={{marginTop:10,padding:"8px 10px",borderRadius:8,border:"1px solid rgba(99,102,241,.25)",background:"rgba(99,102,241,.05)"}}><div style={{fontSize:12,fontWeight:700,color:"#a5b4fc",marginBottom:4}}>📌 要記載事項の照合（計算結果 ⇔ この図面）</div>{rr.map(r=>{const q=reqList.items.find(x=>x.id===r.id);const st=["ok","ng","warn"].includes(r.status)?r.status:"warn";return <div key={r.id} className={"ri "+st}><div className={"si "+st}>{sI(st)}</div><div style={{flex:1}}><div style={{fontSize:12,fontWeight:500,lineHeight:1.5}}>{q.label}{q.qty!==""&&q.qty!=null&&<b style={{marginLeft:6}}>{q.qty}{q.unit}</b>}</div>{r.found&&<div style={{fontSize:11,color:"var(--t2)",marginTop:2}}>図面の記載: {r.found}</div>}{r.detail&&<div style={{fontSize:11,color:"var(--t2)",marginTop:2,lineHeight:1.5}}>{r.detail}</div>}{r.action&&<div style={{fontSize:11,color:"var(--warn)",marginTop:4,lineHeight:1.6,background:"rgba(245,158,11,.1)",padding:"5px 8px",borderRadius:6}}>🛠 <span style={{fontWeight:700}}>やること:</span> {r.action}</div>}</div></div>})}</div>;})()}
 {(()=>{const sd=dw.res?.saikou_data;if(!sd||!sd.rooms?.length)return null;const ngCount=sd.rooms.filter(r=>r.result==="NG").length;return <div style={{marginTop:10,padding:"10px 12px",borderRadius:8,border:"1px solid rgba(8,145,178,.3)",background:"rgba(8,145,178,.06)"}}>
 <div style={{fontSize:13,fontWeight:700,color:"#0891b2",marginBottom:6}}>☀️ 採光計算チェック結果</div>
@@ -907,7 +1189,7 @@ return(<div>
 
 {tab==="summary"&&<div className="fu">
 {done>0&&<button className="bt bs" style={{marginBottom:10}} onClick={printChecklist}>🖨️ 印刷用チェックリストを表示（別タブで開いて印刷）</button>}
-<div className="cd"><h3 style={{fontSize:14,fontWeight:700,marginBottom:10}}>図面別チェック結果</h3>{DW.map(dt=>{const ds=dws.filter(d=>d.type===dt.id&&d.res);if(!ds.length)return null;const items=ds.flatMap(d=>d.res?.items||[]);const eff=items.filter(i=>i.status!=="na");const naC=items.length-eff.length;const o=eff.filter(i=>i.status==="ok").length,n=eff.filter(i=>i.status==="ng").length;const p=eff.length?Math.round(o/eff.length*100):0;return <div key={dt.id} className="pr"><span style={{fontSize:18}}>{dt.icon}</span><div style={{flex:1}}><div style={{fontSize:12,fontWeight:500}}>{dt.label}</div><div className="pb"><div className="pf" style={{width:p+"%",background:n>0?"var(--ng)":p===100?"var(--ok)":"var(--ac)"}}/></div></div><div style={{textAlign:"right",flexShrink:0}}><div style={{fontSize:13,fontWeight:700}}>{p}%</div><div style={{fontSize:9,color:"var(--t3)"}}>{n>0&&<span style={{color:"#f87171"}}>NG:{n} </span>}{o}/{eff.length}{naC>0&&<span>（外{naC}）</span>}</div></div></div>})}{!done&&<div style={{textAlign:"center",padding:20,color:"var(--t3)"}}>まだ分析結果がありません</div>}</div>
+<div className="cd"><h3 style={{fontSize:14,fontWeight:700,marginBottom:10}}>図面別チェック結果</h3>{DW.map(dt=>{const ds=dws.filter(d=>d.type===dt.id&&d.res);if(!ds.length)return null;const items=ds.flatMap(d=>d.res?.items||[]).filter(i=>!ADV.isNa(i.id,siteCond));const eff=items.filter(i=>i.status!=="na");const naC=items.length-eff.length;const o=eff.filter(i=>i.status==="ok").length,n=eff.filter(i=>i.status==="ng").length;const p=eff.length?Math.round(o/eff.length*100):0;return <div key={dt.id} className="pr"><span style={{fontSize:18}}>{dt.icon}</span><div style={{flex:1}}><div style={{fontSize:12,fontWeight:500}}>{dt.label}</div><div className="pb"><div className="pf" style={{width:p+"%",background:n>0?"var(--ng)":p===100?"var(--ok)":"var(--ac)"}}/></div></div><div style={{textAlign:"right",flexShrink:0}}><div style={{fontSize:13,fontWeight:700}}>{p}%</div><div style={{fontSize:9,color:"var(--t3)"}}>{n>0&&<span style={{color:"#f87171"}}>NG:{n} </span>}{o}/{eff.length}{naC>0&&<span>（外{naC}）</span>}</div></div></div>})}{!done&&<div style={{textAlign:"center",padding:20,color:"var(--t3)"}}>まだ分析結果がありません</div>}</div>
 {mode==="chouki"&&<div className="cd ck"><h3 style={{fontSize:14,fontWeight:700,marginBottom:10,color:"var(--ch)"}}>🏅 長期優良住宅追加チェック</h3>{CH.map(ch=>{const r=chR[ch.id];return <div key={ch.id} style={{padding:"6px 0",borderBottom:"1px solid rgba(234,179,8,.06)",display:"flex",alignItems:"center",gap:8}}><div className={"si "+(r?.status||"")} style={{width:18,height:18,fontSize:9}}>{r?sI(r.status):""}</div><div style={{flex:1}}><span style={{fontSize:9,color:"var(--ch)",background:"rgba(234,179,8,.08)",padding:"1px 4px",borderRadius:3,marginRight:4}}>{ch.cat}</span><span style={{fontSize:11}}>{ch.tx}</span>{r?.detail&&<div style={{fontSize:10,color:"var(--t2)",marginTop:2}}>{r.detail}</div>}{r?.action&&<div style={{fontSize:10,color:"var(--warn)",marginTop:2}}>🛠 やること: {r.action}</div>}</div><span style={{fontSize:9,color:"var(--t3)"}}>{r?(r.status==="ok"?"適合":r.status==="ng"?"不適合":"要確認"):"未チェック"}</span></div>})}</div>}
 {reqList.items.length>0&&(()=>{const rows=aggReq();const ngC=rows.filter(r=>r.status==="ng").length,wnC=rows.filter(r=>r.status==="warn").length,pdC=rows.filter(r=>r.status==="pending").length,okC=rows.filter(r=>r.status==="ok").length;const stale=rows.some(r=>r.stale);return <div className={"cd "+(ngC>0?"cn":"ca")}>
 <h3 style={{fontSize:13,fontWeight:700,marginBottom:4,color:ngC>0?"#f87171":"#a5b4fc"}}>📌 図面への要記載事項（計算結果との照合）</h3>
@@ -915,8 +1197,7 @@ return(<div>
 {rows.map((r,i)=><div key={i} className={"ri "+(r.status==="pending"?"":r.status)}><div className={"si "+(r.status==="pending"?"na":r.status)}>{r.status==="pending"?"…":sI(r.status)}</div><div style={{flex:1}}><div style={{fontSize:12,fontWeight:500,lineHeight:1.5}}><span style={{fontSize:9,color:"var(--ac)",background:"rgba(99,102,241,.1)",padding:"1px 5px",borderRadius:3,marginRight:5}}>{r.lbl}</span>{r.q.label}{r.q.qty!==""&&r.q.qty!=null&&<b style={{marginLeft:6}}>{r.q.qty}{r.q.unit}</b>}</div>{r.found&&<div style={{fontSize:11,color:"var(--t2)",marginTop:2}}>図面の記載: {r.found}</div>}{r.detail&&<div style={{fontSize:11,color:"var(--t2)",marginTop:2,lineHeight:1.5}}>{r.detail}</div>}{r.action&&<div style={{fontSize:11,color:"var(--warn)",marginTop:4,lineHeight:1.6,background:"rgba(245,158,11,.1)",padding:"5px 8px",borderRadius:6}}>🛠 <span style={{fontWeight:700}}>やること:</span> {r.action}</div>}</div></div>)}
 {stale&&<button className="bt bs bp" style={{marginTop:8}} disabled={br} onClick={reanalyzeForReq}>🔄 取込前に分析した図面を再分析して照合する</button>}
 </div>;})()}
-{tNg>0&&<div className="cd cn"><h3 style={{fontSize:13,fontWeight:700,marginBottom:8,color:"#f87171"}}>⚠ 不適合項目({tNg}件)</h3>{Object.values(res).filter(r=>r.status==="ng").map((item,i)=>{const ck=DW.flatMap(t=>t.checks).find(c=>c.id===item.id)||CH.find(c=>c.id===item.id);return <div key={i} style={{padding:"5px 0",borderBottom:"1px solid rgba(239,68,68,.06)",fontSize:11,lineHeight:1.6}}><span style={{color:"#f87171",fontWeight:700}}>✗ </span>{ck?.tx||item.id}{ck?.law&&<span style={{fontSize:9,color:"var(--t3)"}}>【{ck.law}】</span>}{item.detail&&<div style={{fontSize:10,color:"#fb923c",paddingLeft:14}}>→ {item.detail}</div>}</div>})}</div>}
-{(()=>{const acts=Object.values(res).filter(r=>r.action&&(r.status==="ng"||r.status==="warn"));if(!acts.length)return null;return <div className="cd"><h3 style={{fontSize:13,fontWeight:700,marginBottom:8,color:"var(--warn)"}}>🛠 やることリスト（{acts.length}件）</h3><div style={{fontSize:9.5,color:"var(--t3)",marginBottom:6}}>不適合・要確認の項目について、次に行うべき作業をまとめています</div>{acts.map((item,i)=>{const ck=DW.flatMap(t=>t.checks).find(c=>c.id===item.id)||CH.find(c=>c.id===item.id);return <div key={i} style={{padding:"7px 0",borderBottom:"1px solid rgba(245,158,11,.08)",fontSize:11,lineHeight:1.6}}><div><span style={{color:"var(--warn)",fontWeight:700}}>{i+1}. </span><span style={{fontWeight:600}}>{item.action}</span></div><div style={{fontSize:9.5,color:"var(--t3)",paddingLeft:16,marginTop:2}}>{ck?.tx||item.id}{ck?.law&&"【"+ck.law+"】"}{item.dwN&&"／"+item.dwN}{item.law_note&&<span style={{color:"var(--ac)"}}>　📘 {item.law_note}</span>}</div></div>})}</div>;})()}
+{done>0&&<div className="cd cn" style={{cursor:"pointer"}} onClick={()=>setTab("advice")}><div style={{fontSize:12,fontWeight:700}}>🧭 不適合{tNg}件・要確認{tWn}件（論点ごとに集約）の助言は「助言」タブにまとめました</div><div style={{fontSize:10,color:"var(--t3)",marginTop:2}}>建物の前提で当てはまらない規定の除外、重複のまとめ、図面間の不一致、直す順の並び替えをそちらで行っています</div></div>}
 {done>1&&<div className="cd">
 <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:6,flexWrap:"wrap"}}><h3 style={{fontSize:13,fontWeight:700,flex:1,margin:0}}>🔗 図面間整合チェック</h3><button className="bt bs bp" disabled={consistLd} onClick={checkConsistency}>{consistLd?"チェック中...":"整合チェックを実行"}</button></div>
 <div style={{fontSize:9.5,color:"var(--t3)",marginBottom:6,lineHeight:1.6}}>分析済み{dws.filter(d=>d.res&&d.res.items?.length).length}図面から抽出した認定番号・面積・仕様などを突き合わせ、図面間の食い違い・転記ミスを検出します（AI利用料が発生します）。<br/>※ 認定番号の実在・有効性はこの機能では判定できません。審査機関・メーカーの認定書でご確認ください。</div>
