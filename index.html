@@ -218,6 +218,77 @@ if(typeof module!=="undefined")module.exports=root.ADV;
 </script>
 <script type="text/babel">
 const {useState,useRef,useEffect}=React;
+// ===== v17: AIに送る前の画像圧縮 =====
+// Anthropic Vision は「長辺の上限」と「画像トークン（28×28pxで1トークン）の上限」を超える画像を、サーバー側で縮小してから読む。
+// checker-api の既定モデル claude-sonnet-4-6 は標準解像度＝長辺1568px・1568トークン（公式ドキュメント Vision > Resolution and token cost）。
+// それを超える分は送っても読まれないので、送信前にこちらで同じサイズへ縮小すれば、AIが読む解像度は変わらず通信量と待ち時間だけ減る。
+// ※モデルを Claude 4.7 以降（高解像度対応）に替えるときは AI_IMG_LIMIT を {edge:2576,tokens:4784} に変更すること。
+const AI_IMG_LIMIT={edge:1568,tokens:1568};
+const AI_IMG_JPEG_Q=0.9; // 細い線・小さい文字がにじまないよう高めの品質（強い圧縮は文字が読みにくくなる）
+const UPLOAD_MAX_EDGE=2400; // 取込時の上限。スマホ写真など巨大な画像だけ縮小し、人が拡大表示で読める解像度は残す
+const fitAiSize=(w,h,L=AI_IMG_LIMIT)=>{
+const fits=(a,b)=>Math.ceil(a/28)*28<=L.edge&&Math.ceil(b/28)*28<=L.edge&&Math.ceil(a/28)*Math.ceil(b/28)<=L.tokens;
+if(fits(w,h))return[w,h];
+if(h>w){const t=fitAiSize(h,w,L);return[t[1],t[0]];}
+const asp=w/h;let lo=1,hi=w;
+while(lo+1<hi){const mid=(lo+hi)>>1;if(fits(mid,Math.max(Math.round(mid/asp),1)))lo=mid;else hi=mid;}
+return[lo,Math.max(Math.round(lo/asp),1)];
+};
+const loadImgEl=src=>new Promise((res,rej)=>{const im=new Image();im.onload=()=>res(im);im.onerror=()=>rej(new Error("画像を読み込めませんでした"));im.src=src;});
+// 1/2ずつ段階的に縮小してから最終サイズに合わせる（一気に縮小すると細い線が欠けやすいため）。透過部分は白で埋める
+const drawScaled=(src,tw,th)=>{
+let cur=src,cw=src.naturalWidth||src.width,ch=src.naturalHeight||src.height;
+while(cw/2>=tw&&ch/2>=th){const c=document.createElement("canvas");c.width=Math.round(cw/2);c.height=Math.round(ch/2);const x=c.getContext("2d");x.imageSmoothingEnabled=true;x.imageSmoothingQuality="high";x.drawImage(cur,0,0,c.width,c.height);cur=c;cw=c.width;ch=c.height;}
+const out=document.createElement("canvas");out.width=tw;out.height=th;const ctx=out.getContext("2d");ctx.fillStyle="#fff";ctx.fillRect(0,0,tw,th);ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality="high";ctx.drawImage(cur,0,0,tw,th);return out;
+};
+const dataUrlBytes=u=>{const i=u.indexOf(",");return i<0?u.length:Math.floor((u.length-i-1)*3/4);};
+const _aiImgCache=new Map();
+const aiImgKey=u=>u.length+":"+u.slice(0,96)+u.slice(Math.floor(u.length/2),Math.floor(u.length/2)+64)+u.slice(-96);
+// 1枚の画像(dataURL)をAI送信用に縮小・圧縮する。失敗したら元の画像をそのまま使う（分析は止めない）
+const compressForAI=async dataUrl=>{
+if(typeof dataUrl!=="string"||!/^data:image\/(png|jpe?g|webp|gif|bmp)/i.test(dataUrl))return{data:dataUrl,skipped:true};
+const key=aiImgKey(dataUrl);const hit=_aiImgCache.get(key);if(hit)return hit;
+const before=dataUrlBytes(dataUrl);let out={data:dataUrl,before,after:before};
+try{
+const im=await loadImgEl(dataUrl);const w=im.naturalWidth,h=im.naturalHeight;
+const sz=fitAiSize(w,h);const cv=drawScaled(im,sz[0],sz[1]);
+const jpg=cv.toDataURL("image/jpeg",AI_IMG_JPEG_Q);const png=cv.toDataURL("image/png");
+// 線画はPNG（劣化なし）が十分小さければPNGを優先。写真や網掛けの多い図面ではJPEGの方が大幅に軽い
+let best=png.length<=jpg.length*1.5?png:jpg;
+// 縮小が不要で、作り直しても軽くならないなら元のまま（再圧縮による劣化を避ける）
+if(sz[0]===w&&sz[1]===h&&best.length>=dataUrl.length*0.9)best=dataUrl;
+out={data:best,before,after:dataUrlBytes(best),w:sz[0],h:sz[1],ow:w,oh:h};
+}catch(e){console.warn("画像の圧縮をスキップしました",e);}
+if(_aiImgCache.size>=60)_aiImgCache.delete(_aiImgCache.keys().next().value);
+_aiImgCache.set(key,out);return out;
+};
+// AIへ送るメッセージ内の画像ブロックを、圧縮した画像に差し替える（PDF・テキストはそのまま）
+const prepMsgsForAI=async msgs=>{
+let n=0,before=0,after=0;
+const out=await Promise.all((msgs||[]).map(async m=>{
+if(!m||!Array.isArray(m.content))return m;
+const content=await Promise.all(m.content.map(async b=>{
+if(!b||b.type!=="image"||!b.source||b.source.type!=="base64")return b;
+const r=await compressForAI("data:"+b.source.media_type+";base64,"+b.source.data);
+if(r.skipped)return b;
+n++;before+=r.before;after+=r.after;
+const i=r.data.indexOf(",");const mt=r.data.slice(5,r.data.indexOf(";"));
+return{...b,source:{type:"base64",media_type:mt,data:r.data.slice(i+1)}};
+}));
+return{...m,content};
+}));
+return{msgs:out,stat:{n,before,after}};
+};
+// 取込時: 長辺がUPLOAD_MAX_EDGEを超える画像（スマホ写真など）や4MB超の画像だけ縮小して保持する
+const shrinkUpload=async dataUrl=>{
+try{
+if(typeof dataUrl!=="string"||!/^data:image\/(png|jpe?g|webp|bmp)/i.test(dataUrl))return dataUrl;
+const im=await loadImgEl(dataUrl);const w=im.naturalWidth,h=im.naturalHeight;const L=Math.max(w,h);
+if(L<=UPLOAD_MAX_EDGE&&dataUrlBytes(dataUrl)<=4e6)return dataUrl;
+const s=Math.min(1,UPLOAD_MAX_EDGE/L);const cv=drawScaled(im,Math.round(w*s),Math.round(h*s));
+const j=cv.toDataURL("image/jpeg",0.92);return j.length<dataUrl.length?j:dataUrl;
+}catch(e){return dataUrl;}
+};
 
 const DW=[
 {id:"haichi",label:"配置図",icon:"🗺️",color:"#0ea5e9",checks:[
@@ -549,6 +620,7 @@ const[finalConfirmed,setFinalConfirmed]=useState(false);
 const[finalNote,setFinalNote]=useState("");
 // --- コスト可視化（API呼出回数のセッションカウンタ） ---
 const[apiCallCount,setApiCallCount]=useState(0);
+const[imgStat,setImgStat]=useState({n:0,before:0,after:0}); // v17: 送信前圧縮で軽くなった量（セッション内）
 // --- 案件条件（防火指定・用途地域等。「該当なし」判定の前提としてAIに渡す） ---
 const[siteCond,setSiteCond]=useState(()=>({floors:"",use:"",area:"",struct:"",city:"",fire:"",youto:"",note:"",road:"",setback:"",block:"",insulation:"",...loadLS("ck_sitecond",{})}));
 const siteCondRef=useRef(siteCond);
@@ -706,7 +778,7 @@ if(!knForm.content.trim())return;
 try{await apiDb("st_insert",{row:{content:knForm.content.trim(),source:"[kn]"+(knForm.source.trim()||"")+"|"+knForm.priority,dw_type:knForm.dw,staff}});setKnForm({content:"",source:"",dw:"",priority:"normal"});setBp("✅ ベテランノウハウを登録しました。次回の分析からAIが参照します");loadKnowledge();}catch(e){setBp("❌ 登録に失敗: "+e.message);}
 };
 const delKnowledge=async(opName,id)=>{if(!window.confirm("この記録を削除しますか？（今後の分析に反映されなくなります）"))return;try{await apiDb(opName,{id});loadKnowledge();}catch(e){setBp("❌ 削除に失敗: "+e.message);}};
-const api=async(msgs,mt=4000)=>{setApiCallCount(c=>c+1);const r=await fetch(CHECKER_API_URL,{method:"POST",headers:{"Content-Type":"application/json","x-app-key":APP_GATE},body:JSON.stringify({op:"anthropic",messages:msgs,max_tokens:mt})});if(!r.ok){const e=await r.text();throw new Error(r.status+": "+e.slice(0,100));}const d=await r.json();return d.content?.map(c=>c.text||"").join("")||"";};
+const api=async(msgs,mt=4000)=>{setApiCallCount(c=>c+1);const pr=await prepMsgsForAI(msgs);if(pr.stat.n)setImgStat(s=>({n:s.n+pr.stat.n,before:s.before+pr.stat.before,after:s.after+pr.stat.after}));const r=await fetch(CHECKER_API_URL,{method:"POST",headers:{"Content-Type":"application/json","x-app-key":APP_GATE},body:JSON.stringify({op:"anthropic",messages:pr.msgs,max_tokens:mt})});if(!r.ok){const e=await r.text();throw new Error(r.status+": "+e.slice(0,100));}const d=await r.json();return d.content?.map(c=>c.text||"").join("")||"";};
 
 // --- 建物の前提を1回だけ図面から読み取る（人が画面で確認・修正する） ---
 const extractPremise=async(cands)=>{
@@ -828,7 +900,7 @@ wb.SheetNames.forEach((name,idx)=>{const ws=wb.Sheets[name];const csv=XLSX.utils
 setDws(p=>[...p,{id,name:nm,type:guessT(nm),data:"excel:"+csv,res:null,ld:false,auto:!!guessT(nm),isExcel:true}]);});
 setBp(wb.SheetNames.length>1?"✅ "+file.name+" を"+wb.SheetNames.length+"シートに分割しました":"✅ "+file.name+" を読み込みました");}catch(e){setBp("❌ Excel読込エラー（"+file.name+"）: "+e.message);}return;}
 const isPdf=file.type==="application/pdf"||/\.pdf$/i.test(file.name);
-if(!isPdf){const r=new FileReader();r.onload=ev=>{const id="d"+Date.now()+Math.random().toString(36).slice(2,4);setDws(p=>[...p,{id,name:file.name,type:guessT(file.name),data:ev.target.result,res:null,ld:false,auto:!!guessT(file.name)}]);};r.readAsDataURL(file);return;}
+if(!isPdf){const r=new FileReader();r.onload=async ev=>{const data=await shrinkUpload(ev.target.result);const id="d"+Date.now()+Math.random().toString(36).slice(2,4);setDws(p=>[...p,{id,name:file.name,type:guessT(file.name),data,res:null,ld:false,auto:!!guessT(file.name)}]);};r.readAsDataURL(file);return;}
 try{
 setBp("📄 "+file.name+" を読み込み中...");
 const pages=await pdfToPages(file);
@@ -853,7 +925,7 @@ try{setBp("📄 "+file.name+" を読み込み中...");const pages=await pdfToPag
 catch(e){setBp("❌ PDF読込エラー: "+e.message);}
 return;
 }
-const r=new FileReader();r.onload=ev=>{setDws(p=>p.map(d=>d.id===dwId?{...d,data:ev.target.result}:d));setBp("📎 添付しました");};r.readAsDataURL(file);
+const r=new FileReader();r.onload=async ev=>{const data=await shrinkUpload(ev.target.result);setDws(p=>p.map(d=>d.id===dwId?{...d,data}:d));setBp("📎 添付しました");};r.readAsDataURL(file);
 };
 // --- 対象外マーク（表紙・仕様書など分析不要なページを分析対象から素早く除外） ---
 const toggleSkip=id=>setDws(p=>p.map(d=>d.id===id?{...d,skip:!d.skip}:d));
@@ -1076,7 +1148,7 @@ return(<div>
 {levelUp&&<div className="ov fu" style={{background:"rgba(0,0,0,.35)",zIndex:400}} onClick={()=>setLevelUp(null)}><div className="dl fu" style={{textAlign:"center",borderColor:"rgba(251,191,36,.5)",background:"linear-gradient(160deg,rgba(30,41,59,.98),rgba(15,23,42,.98))"}} onClick={e=>e.stopPropagation()}><div style={{fontSize:44,marginBottom:6}}>🎉</div><div style={{fontSize:18,fontWeight:800,color:"var(--ch)",marginBottom:4}}>レベルアップ！</div><div style={{fontSize:13,color:"var(--t2)"}}>Lv.{levelUp.from} → <span style={{color:"#a5b4fc",fontWeight:700}}>Lv.{levelUp.to}</span></div><div style={{fontSize:12,color:"var(--t2)",marginTop:6}}>{levelTitle(levelUp.to)}</div><button className="bt bp" style={{marginTop:16}} onClick={()=>setLevelUp(null)}>閉じる</button></div></div>}
 {previewImg&&<div className="ov fu" style={{background:"rgba(0,0,0,.8)",zIndex:400,padding:20}} onClick={()=>setPreviewImg(null)}><div style={{maxWidth:"100%",maxHeight:"100%",display:"flex",flexDirection:"column",alignItems:"center",gap:10}} onClick={e=>e.stopPropagation()}><div style={{fontSize:12,color:"#fff",background:"rgba(0,0,0,.5)",padding:"6px 12px",borderRadius:8,textAlign:"center"}}>{previewImg.name}（内容を確認して、下の一覧で図面種別を手動選択してください）</div><img src={previewImg.data} alt="" style={{maxWidth:"100%",maxHeight:"75vh",borderRadius:8,boxShadow:"0 12px 40px rgba(0,0,0,.6)",background:"#fff"}}/><button className="bt bp" onClick={()=>setPreviewImg(null)}>閉じる</button></div></div>}
 
-<header className="hd"><div className="hi"><div className="logo">📐</div><div style={{flex:1}}><h1 style={{fontSize:15,fontWeight:700,letterSpacing:-.5}}>図面チェッカー</h1><p style={{fontSize:9,color:"var(--t3)",letterSpacing:.8}}>DRAWING CHECKER — 2025年改正対応</p></div><div style={{display:"flex",gap:4}}><button className={"bt bs "+(mode==="kakunin"?"ba":"")} onClick={()=>setMode("kakunin")}>確認申請</button><button className={"bt bs "+(mode==="chouki"?"ba":"")} onClick={()=>setMode("chouki")} style={mode==="chouki"?{borderColor:"rgba(234,179,8,.4)",color:"var(--ch)",background:"rgba(234,179,8,.1)"}:{}}>長期優良</button><button className="bt bs" onClick={switchStaff} title="使用者を切り替え">👤 {staff}</button><button className="bt bs" onClick={()=>setTheme(t=>t==="dark"?"light":"dark")} title="表示テーマ切替">{theme==="dark"?"🌙":"☀️"}</button>{done>0&&<button className="bt bs bp" onClick={printChecklist} title="分析結果を☑チェックリスト形式で印刷用に表示します">🖨️印刷</button>}<span style={{fontSize:9,color:"var(--t3)",alignSelf:"center",padding:"0 2px"}} title="このセッションでのAI呼出回数（費用の目安）">API:{apiCallCount}回</span></div></div></header>
+<header className="hd"><div className="hi"><div className="logo">📐</div><div style={{flex:1}}><h1 style={{fontSize:15,fontWeight:700,letterSpacing:-.5}}>図面チェッカー</h1><p style={{fontSize:9,color:"var(--t3)",letterSpacing:.8}}>DRAWING CHECKER — 2025年改正対応</p></div><div style={{display:"flex",gap:4}}><button className={"bt bs "+(mode==="kakunin"?"ba":"")} onClick={()=>setMode("kakunin")}>確認申請</button><button className={"bt bs "+(mode==="chouki"?"ba":"")} onClick={()=>setMode("chouki")} style={mode==="chouki"?{borderColor:"rgba(234,179,8,.4)",color:"var(--ch)",background:"rgba(234,179,8,.1)"}:{}}>長期優良</button><button className="bt bs" onClick={switchStaff} title="使用者を切り替え">👤 {staff}</button><button className="bt bs" onClick={()=>setTheme(t=>t==="dark"?"light":"dark")} title="表示テーマ切替">{theme==="dark"?"🌙":"☀️"}</button>{done>0&&<button className="bt bs bp" onClick={printChecklist} title="分析結果を☑チェックリスト形式で印刷用に表示します">🖨️印刷</button>}<span style={{fontSize:9,color:"var(--t3)",alignSelf:"center",padding:"0 2px"}} title="このセッションでのAI呼出回数（費用の目安）">API:{apiCallCount}回</span>{imgStat.n>0&&imgStat.before>imgStat.after&&<span style={{fontSize:9,color:"var(--t3)",alignSelf:"center",padding:"0 2px"}} title={"AIに送る前に図面画像を自動で縮小・圧縮しています（AIが読み取る解像度はそのまま）。このセッション: "+imgStat.n+"枚 "+(imgStat.before/1048576).toFixed(1)+"MB → "+(imgStat.after/1048576).toFixed(1)+"MB"}>画像-{Math.round((1-imgStat.after/imgStat.before)*100)}%</span>}</div></div></header>
 
 <main className="mn">
 {ok&&<>
