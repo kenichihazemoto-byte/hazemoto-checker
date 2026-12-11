@@ -604,6 +604,7 @@ const prevLevelRef=useRef(levelOf(progress.xp));
 const skipLevelRef=useRef(true);
 // --- 物件履歴（Supabase） ---
 const[projects,setProjects]=useState([]);
+const[trash,setTrash]=useState([]);const[showTrash,setShowTrash]=useState(false);const[undoDel,setUndoDel]=useState(null);
 const[projLd,setProjLd]=useState(false);
 const[projName,setProjName]=useState("");
 const[projFilter,setProjFilter]=useState("");
@@ -959,11 +960,14 @@ const genQuiz=async()=>{if(!ok||quizLd)return;const pool=allChecks();const weakI
 const answerQuiz=sel=>{if(!quiz||quiz.sel!=null)return;const correct=sel===quiz.answer;setQuiz(q=>({...q,sel}));setProgress(p=>({...p,quiz_correct:(p.quiz_correct||0)+(correct?1:0),quiz_total:(p.quiz_total||0)+1}));addXp(correct?10:3);if(!correct)addWeak([{id:quiz.srcId,tx:quiz.srcTx,law:"",dwLabel:"クイズ",status:"quiz"}]);};
 
 // --- 物件履歴（Supabase） ---
-const fetchProjects=async()=>{setProjLd(true);try{const d=await apiDb("projects_list");setProjects(d.data||[]);}catch(e){setBp("❌ 物件履歴の取得に失敗: "+e.message);}setProjLd(false);};
+const fetchTrash=async()=>{try{const d=await apiDb("projects_trash_list");setTrash(d.data||[]);}catch(e){setTrash([]);}};
+const fetchProjects=async()=>{setProjLd(true);try{const d=await apiDb("projects_list");setProjects(d.data||[]);}catch(e){setBp("❌ 物件履歴の取得に失敗: "+e.message);}setProjLd(false);fetchTrash();};
 const saveProject=async()=>{if(!projName.trim()||savingProj||done===0)return;setSavingProj(true);try{const final_check=finalConfirmed?{confirmed:true,by:staff,at:new Date().toISOString(),note:finalNote.trim()}:{};const row={name:projName.trim(),mode,staff,summary:{ok:tOk,ng:tNg,warn:tWn,done,total:dws.length},drawings:dws.filter(d=>d.res).map(d=>({name:d.name,type:d.type,res:d.res})),ch_results:mode==="chouki"?chR:{},final_check,req_list:{name:reqList.name||"",items:reqList.items||[]}};await apiDb("projects_insert",{row});setBp("✅ 「"+row.name+"」を物件履歴として保存しました");setProjName("");setFinalConfirmed(false);setFinalNote("");try{localStorage.removeItem("ck_draft_"+staff);}catch{}setDraftBanner(false);addXp(20);fetchProjects();}catch(e){setBp("❌ 保存に失敗: "+e.message);}setSavingProj(false);};
 const confirmProject=async id=>{const note=window.prompt("確認者名・所見（任意で追記できます）",staff||"")||"";try{await apiDb("projects_confirm",{id,by:staff,note});setBp("✅ 最終確認を記録しました");fetchProjects();}catch(e){setBp("❌ 記録に失敗: "+e.message);}};
 const loadProject=row=>{const nd=(row.drawings||[]).map((d,i)=>({id:"h"+i+"_"+row.id,name:d.name,type:d.type,data:"",res:d.res,ld:false,auto:true}));setDws(nd);const nr={};nd.forEach(d=>{(d.res?.items||[]).forEach(it=>{nr[it.id]={...it,dwId:d.id,dwN:d.name};});});setRes(nr);setChR(row.ch_results||{});setMode(row.mode||"kakunin");const rqN=(row.req_list&&Array.isArray(row.req_list.items))?row.req_list.items.length:-1;if(rqN>=0)setReqList({name:row.req_list.name||"",items:row.req_list.items});setAct(nd[0]?.id||null);setTab("summary");setBp("📂 「"+row.name+"」を読み込みました（"+new Date(row.created_at).toLocaleString("ja-JP")+" 保存分）"+(rqN>0?"。要記載事項"+rqN+"件も復元しました":""));};
-const deleteProject=async id=>{if(!window.confirm("この履歴を削除しますか？"))return;try{await apiDb("projects_delete",{id});fetchProjects();}catch(e){setBp("❌ 削除に失敗: "+e.message);}};
+// 削除はゴミ箱方式（サーバー側で行を残しdeleted_atを入れる）。直後の「元に戻す」かゴミ箱一覧から復元できる
+const deleteProject=async(id,name)=>{if(!window.confirm("「"+(name||"この物件")+"」の履歴を削除しますか？\n（削除後もゴミ箱から元に戻せます）"))return;try{await apiDb("projects_delete",{id,by:staff});setUndoDel({id,name:name||""});setBp("🗑 「"+(name||"物件")+"」をゴミ箱に移しました（🏠物件タブの「↩ 元に戻す」で戻せます）");fetchProjects();}catch(e){setBp("❌ 削除に失敗: "+e.message);}};
+const restoreProject=async(id,name)=>{try{await apiDb("projects_restore",{id});setUndoDel(u=>u&&u.id===id?null:u);setBp("↩ 「"+(name||"物件")+"」を物件履歴に戻しました");fetchProjects();}catch(e){setBp("❌ 元に戻せませんでした: "+e.message);}};
 
 // --- 図面間整合チェック（認定番号・主要数値の突き合わせ。実在確認は行わない） ---
 const checkConsistency=async()=>{
@@ -1335,6 +1339,7 @@ return <div className="cd">
 <h3 style={{fontSize:13,fontWeight:700}}>📁 保存済み物件履歴</h3>
 <button className="bt bs" onClick={fetchProjects}>🔄 更新</button>
 </div>
+{undoDel&&<div className="wk" style={{alignItems:"center",background:"rgba(245,158,11,.08)",border:"1px solid rgba(245,158,11,.3)",borderRadius:8,padding:"8px 10px",marginBottom:10}}><div style={{flex:1,fontSize:12}}>🗑 「{undoDel.name||"物件"}」を削除しました</div><button className="bt bs bp" style={{flexShrink:0}} onClick={()=>restoreProject(undoDel.id,undoDel.name)}>↩ 元に戻す</button><button className="bt bs" style={{flexShrink:0}} onClick={()=>setUndoDel(null)}>閉じる</button></div>}
 <input className="ip" placeholder="物件名で絞り込み..." value={projFilter} onChange={e=>setProjFilter(e.target.value)} style={{marginBottom:10}}/>
 {projLd&&<div style={{textAlign:"center",padding:20}}><div className="sp"/></div>}
 {!projLd&&projects.filter(p=>!projFilter||p.name.includes(projFilter)).length===0&&<div style={{textAlign:"center",padding:20,color:"var(--t3)"}}>保存された物件履歴はありません</div>}
@@ -1348,9 +1353,10 @@ return <div className="cd">
 <div style={{display:"flex",flexDirection:"column",gap:4,flexShrink:0}}>
 <button className="bt bs" onClick={()=>loadProject(p)}>📂 開く</button>
 {!p.final_check?.confirmed&&<button className="bt bs" style={{color:"var(--ok)"}} onClick={()=>confirmProject(p.id)}>✔ 最終確認</button>}
-<button className="bt bs" onClick={()=>deleteProject(p.id)}>🗑</button>
+<button className="bt bs" title="削除（ゴミ箱へ移動・あとで戻せます）" onClick={()=>deleteProject(p.id,p.name)}>🗑</button>
 </div>
 </div>)}
+{trash.length>0&&<div style={{marginTop:12,borderTop:"1px solid var(--border,rgba(255,255,255,.08))",paddingTop:8}}><button className="bt bs" onClick={()=>setShowTrash(v=>!v)}>{showTrash?"▲":"▼"} 🗑 ゴミ箱（{trash.length}件）— 削除した物件を元に戻せます</button>{showTrash&&<div style={{marginTop:8}}>{trash.map(t=><div key={t.id} className="wk" style={{alignItems:"center",opacity:.85}}><div style={{flex:1}}><div style={{fontSize:12,fontWeight:700}}>{t.name}</div><div style={{fontSize:10,color:"var(--t3)",marginTop:2}}>削除: {t.deleted_at?new Date(t.deleted_at).toLocaleString("ja-JP"):"—"}{t.deleted_by?"・"+t.deleted_by:""}／保存: {new Date(t.created_at).toLocaleDateString("ja-JP")}・{t.staff||"—"}</div></div><button className="bt bs bp" style={{flexShrink:0}} onClick={()=>restoreProject(t.id,t.name)}>↩ 戻す</button></div>)}</div>}</div>}
 </div>
 </div>}
 
