@@ -1,0 +1,12 @@
+{
+  "name": "hazemoto-checker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "node build.mjs --check"
+  },
+  "devDependencies": {
+    "@babel/standalone": "7.26.9"
+  }
+}
