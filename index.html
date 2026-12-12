@@ -592,22 +592,25 @@ const saveProgressLocal = (st, p) => saveLS("ck_progress_" + st, p);
 
 // ===== v19 高さ計画（設計GLの検討）: 道路・現況・隣地の高さから設計GLを探し、駐車場勾配・玄関階段・残土・排水・隣地との段差を判定 =====
 // 高さはすべて「基準点（BM）からのmm」。既定では道路境界（敷地の入口）の道路高さを±0とする。
-const HP_DEF = { roadH: 0, exH: 300, nbL: "", nbR: "", nbB: "", slabUp: 50, edgeUp: 0, flUp: 550, porchUp: 350, cutDepth: 250, areaB: 70, areaE: 80, parkLen: 6, parkMin: 1, parkMax: 5, parkRetain: 1, entLen: 3, riserMax: 180, riserPref: 160, tread: 300, walkMax: 8, sewInv: -800, sewLen: 15, sewSlope: 1, sewStart: 300, roadMargin: 100 };
+const HP_DEF = { roadH: 0, exH: 300, nbL: "", nbR: "", nbB: "", slabUp: 50, riseUp: 450, edgeUp: 0, flUp: 550, porchUp: 350, slabCut: 200, footCut: 400, perim: 34, footW: 0.5, areaB: 70, areaE: 80, parkLen: 6, parkMin: 1, parkMax: 5, parkRetain: 1, entLen: 3, riserMax: 180, riserPref: 160, tread: 300, walkMax: 8, sewInv: -800, sewLen: 15, sewSlope: 1, sewStart: 300, roadMargin: 100 };
 const HP_LABEL = {
   roadH: ["道路高さ（敷地入口の道路境界）", "mm", "基準点からの高さ。道路を基準にするなら0"],
   exH: ["現況地盤の高さ（建物位置の平均）", "mm", "いまの地面の高さ。土量の計算に使います"],
   nbL: ["隣地の高さ（左）", "mm", "空欄なら判定しません"], nbR: ["隣地の高さ（右）", "mm", "空欄なら判定しません"], nbB: ["隣地の高さ（奥）", "mm", "空欄なら判定しません"],
-  slabUp: ["ベタ基礎コンクリート天端", "GL+mm", "標準はGL+50"],
-  edgeUp: ["建物まわりの仕上げ地盤", "GL+mm", "駐車場の奥・犬走りの高さ。基礎天端より高くできません"],
+  slabUp: ["ベタ基礎スラブ（土間コンクリート）天端", "GL+mm", "標準GL+50（基礎断面図）"],
+  riseUp: ["基礎立上り天端", "GL+mm", "標準GL+450（外周F6700・内周F6550）"],
+  edgeUp: ["建物まわりの仕上げ地盤", "GL+mm", "駐車場の奥・犬走りの高さ。スラブ天端より高くできません"],
   flUp: ["1階床高（FL）", "GL+mm", ""], porchUp: ["玄関ポーチ天端", "GL+mm", ""],
-  cutDepth: ["根切り底の平均深さ", "GL−mm", "砕石の下まで"],
+  slabCut: ["スラブ下の根切り深さ", "GL−mm", "標準GL−200（スラブ下端GL−100＋砕石100）"],
+  footCut: ["外周基礎の根切り深さ", "GL−mm", "標準GL−400（底盤下端GL−250＋捨てコン50＋砕石100）"],
+  perim: ["外周基礎の長さ", "m", "建物外周の長さ"], footW: ["外周基礎の根切り幅", "m", "底盤300＋余掘り"],
   areaB: ["根切りする面積（建物）", "㎡", ""], areaE: ["造成する外構の面積", "㎡", "駐車場・庭など"],
   parkLen: ["駐車場の奥行（道路境界→建物際）", "m", ""], parkMin: ["駐車場勾配の下限", "%", "水が流れる最小（目安1%）"], parkMax: ["駐車場勾配の上限", "%", "車の出入り・乗り降りの目安（5%前後）"],
   parkRetain: ["駐車場の奥に土留め（段差）を設けてよい", "", "敷地が高いとき、駐車場を掘り下げて建物際との差を土留めと階段で処理する"],
   entLen: ["道路境界から玄関ポーチまで", "m", "階段・スロープを置ける長さ"], riserMax: ["階段の蹴上の上限", "mm", ""], riserPref: ["階段の蹴上の目標", "mm", "これ以下なら楽に上れる"], tread: ["階段の踏面", "mm", ""], walkMax: ["アプローチをスロープにできる勾配", "%", "1/12＝約8%"],
   sewInv: ["公共桝（最終桝）の管底高さ", "mm", "基準点からの高さ（下はマイナス）"], sewLen: ["一番遠い宅内桝から公共桝まで", "m", ""], sewSlope: ["排水管の勾配", "%", "VU100なら1%以上"], sewStart: ["起点桝の管底の深さ", "GL−mm", "土かぶりを含む"],
   roadMargin: ["道路より上げたい最小の高さ", "mm", "道路からの雨水の流れ込み防止"] };
-const HP_GROUPS = [["🛣 道路・敷地・隣地", ["roadH", "exH", "nbL", "nbR", "nbB", "roadMargin"]], ["🏠 建物・基礎", ["slabUp", "edgeUp", "flUp", "porchUp", "cutDepth", "areaB", "areaE"]], ["🚗 駐車場", ["parkLen", "parkMin", "parkMax", "parkRetain"]], ["🚪 玄関アプローチ", ["entLen", "riserMax", "riserPref", "tread", "walkMax"]], ["💧 排水（汚水・雑排水）", ["sewInv", "sewLen", "sewSlope", "sewStart"]]];
+const HP_GROUPS = [["🛣 道路・敷地・隣地", ["roadH", "exH", "nbL", "nbR", "nbB", "roadMargin"]], ["🏠 建物・基礎", ["slabUp", "riseUp", "edgeUp", "flUp", "porchUp", "slabCut", "footCut", "perim", "footW", "areaB", "areaE"]], ["🚗 駐車場", ["parkLen", "parkMin", "parkMax", "parkRetain"]], ["🚪 玄関アプローチ", ["entLen", "riserMax", "riserPref", "tread", "walkMax"]], ["💧 排水（汚水・雑排水）", ["sewInv", "sewLen", "sewSlope", "sewStart"]]];
 const hpNum = (v) => {const n = parseFloat(v);return isFinite(n) ? n : null;};
 const hpRel = (h, road) => "道路" + (h - road >= 0 ? "+" : "−") + Math.abs(Math.round(h - road));
 // 1つの設計GLについて全項目を判定
@@ -615,9 +618,9 @@ function hpEval(p, GL) {
   const P = {};for (const k in HP_DEF) P[k] = k.startsWith("nb") ? hpNum(p[k]) : hpNum(p[k]) ?? HP_DEF[k];
   const items = [],tips = [];const add = (st, label, detail, tip) => {items.push({ st, label, detail });if (tip && st !== "ok") tips.push(tip);};
   const road = P.roadH,edge = GL + P.edgeUp,slabTop = GL + P.slabUp,porch = GL + P.porchUp;
-  // ① 建物まわりの地盤は基礎天端より高くできない
-  if (P.edgeUp > P.slabUp) add("ng", "建物まわりの地盤と基礎天端", `仕上げ地盤GL+${P.edgeUp}が基礎天端GL+${P.slabUp}より高い`, "建物まわりの仕上げ地盤を基礎天端（GL+" + P.slabUp + "）以下に下げる");else
-  add("ok", "建物まわりの地盤と基礎天端", `仕上げ地盤GL+${P.edgeUp} ≦ 基礎天端GL+${P.slabUp}（差${P.slabUp - P.edgeUp}mm）`);
+  // ① 建物まわりの地盤はスラブ天端より高くできない
+  if (P.edgeUp > P.slabUp) add("ng", "建物まわりの地盤とスラブ天端", `仕上げ地盤GL+${P.edgeUp}がスラブ天端GL+${P.slabUp}より高い`, "建物まわりの仕上げ地盤をスラブ天端（GL+" + P.slabUp + "）以下に下げる");else
+  add("ok", "建物まわりの地盤とスラブ天端", `仕上げ地盤GL+${P.edgeUp} ≦ スラブ天端GL+${P.slabUp}（差${P.slabUp - P.edgeUp}mm）`);
   // ② 道路との高さ関係（雨水の流れ込み）
   const dRoad = edge - road;
   if (dRoad < 0) add("ng", "道路との高さ", `建物際の地盤が道路より${-Math.round(dRoad)}mm低い。道路の雨水が敷地・建物側へ流れ込む`, "GLを上げる、または道路境界にグレーチング側溝を入れて雨水を受ける");else
@@ -648,11 +651,12 @@ function hpEval(p, GL) {
       if (fits(nMin)) {steps = nMin;riser = rise / nMin;add("warn", "玄関アプローチ", `階段${nMin}段（蹴上${Math.round(riser)}mm）。目標の蹴上${P.riserPref}mm以下にするには${nPref}段必要だが、長さが足りない`, `ポーチを建物側へ入れ込むか、ポーチ前を1段分広げて${nPref}段にすると蹴上${Math.round(rise / nPref)}mmになる`);} else
       {steps = nMin;riser = rise / nMin;add("ng", "玄関アプローチ", `${Math.round(rise)}mm上がるのに${nMin}段（踏面計${(nMin - 1) * P.tread}mm）必要だが、${P.entLen}mしかない`, "GLを下げる、アプローチを横向き・L字に回して長さを取る、または玄関の位置を見直す");}}}
   // ⑤ 土量（残土・搬入）
-  const ex = P.exH,bottom = GL - P.cutDepth;
+  const cutAvg = P.slabCut + (P.areaB > 0 ? P.perim * P.footW * Math.max(0, P.footCut - P.slabCut) / P.areaB : 0);
+  const ex = P.exH,bottom = GL - cutAvg;
   const cutB = P.areaB * Math.max(0, ex - bottom) / 1000,fillB = P.areaB * Math.max(0, bottom - ex) / 1000;
   const cutE = P.areaE * Math.max(0, ex - edge) / 1000,fillE = P.areaE * Math.max(0, edge - ex) / 1000;
   const net = cutB + cutE - fillB - fillE; // ＋は残土（搬出）、−は土が足りない（搬入）
-  const soilTxt = (net >= 0 ? "残土 約" + net.toFixed(1) + "㎥（ほぐし後 約" + (net * 1.25).toFixed(1) + "㎥）" : "盛土が約" + (-net).toFixed(1) + "㎥不足（搬入）") + `／根切り${cutB.toFixed(1)}㎥・外構の切土${cutE.toFixed(1)}㎥・盛土${(fillB + fillE).toFixed(1)}㎥`;
+  const soilTxt = (net >= 0 ? "残土 約" + net.toFixed(1) + "㎥（ほぐし後 約" + (net * 1.25).toFixed(1) + "㎥）" : "盛土が約" + (-net).toFixed(1) + "㎥不足（搬入）") + `／根切り${cutB.toFixed(1)}㎥（平均GL−${Math.round(cutAvg)}）・外構の切土${cutE.toFixed(1)}㎥・盛土${(fillB + fillE).toFixed(1)}㎥`;
   const soilLim = Math.max(5, (P.areaB + P.areaE) * 0.1);
   if (Math.abs(net) <= soilLim) add("ok", "土量（残土・搬入）", soilTxt);else
   add("warn", "土量（残土・搬入）", soilTxt, net > 0 ? "GLを上げると根切りの残土を敷地内の盛土に回せて、搬出が減る" : "GLを下げると搬入する盛土が減る");
@@ -671,7 +675,7 @@ function hpEval(p, GL) {
   const ng = items.filter((i) => i.st === "ng").length,warn = items.filter((i) => i.st === "warn").length;
   // 推奨GLを選ぶための点数（小さいほど良い）
   const score = ng * 1000 + warn * 100 + Math.abs(net) * 4 + retainH * 0.15 + Math.abs(slope - Math.min(Math.max(2, P.parkMin), P.parkMax)) * 8 + (riser > P.riserPref ? (riser - P.riserPref) * 0.5 : 0);
-  return { GL, edge, slabTop, fl: GL + P.flUp, porch, slope, parkEnd, retainH, steps, riser, net, sewMargin, items, tips, ng, warn, score, P };
+  return { GL, cutAvg, edge, slabTop, fl: GL + P.flUp, porch, slope, parkEnd, retainH, steps, riser, net, sewMargin, items, tips, ng, warn, score, P };
 }
 function hpPlan(p) {
   const P = {};for (const k in HP_DEF) P[k] = hpNum(p[k]) ?? HP_DEF[k];
@@ -682,17 +686,18 @@ function hpPlan(p) {
 }
 function HeightSection({ r }) {
   const P = r.P,W = 640,H = 230,road = P.roadH,parkW = P.parkLen * 1000,bldW = 8000,nbW = 1500;
-  const total = nbW + parkW + bldW + nbW;const hs = [road, r.edge, r.fl, P.exH, r.GL - P.cutDepth, P.sewInv, ...[P.nbL, P.nbR, P.nbB].filter((v) => v != null)];
+  const total = nbW + parkW + bldW + nbW;const hs = [road, r.edge, r.fl, P.exH, r.GL - r.cutAvg, P.sewInv, ...[P.nbL, P.nbR, P.nbB].filter((v) => v != null)];
   const top = Math.max(...hs, r.fl) + 400,bot = Math.min(...hs) - 200;const sx = (x) => 20 + x / total * (W - 40),sy = (h) => 15 + (top - h) / (top - bot) * (H - 40);
   const x0 = nbW,x1 = nbW + parkW,x2 = x1 + bldW;const nbF = P.nbL ?? P.nbB,nbBk = P.nbB ?? P.nbR;
   const T = ({ x, y, c, t, a }) => /*#__PURE__*/React.createElement("text", { x: x, y: y, fontSize: "10", fill: c || "var(--t2)", textAnchor: a || "start" }, t);
   return /*#__PURE__*/React.createElement("div", { style: { overflowX: "auto" } }, /*#__PURE__*/React.createElement("svg", { viewBox: `0 0 ${W} ${H}`, style: { width: "100%", minWidth: 600, height: "auto", background: "rgba(15,23,42,.25)", borderRadius: 8 } }, /*#__PURE__*/
-  React.createElement("line", { x1: sx(0), y1: sy(P.exH), x2: sx(total), y2: sy(P.exH), stroke: "var(--t3)", strokeDasharray: "4 4" }), /*#__PURE__*/React.createElement(T, { x: sx(total) - 2, y: sy(P.exH) - 3, a: "end", c: "var(--t3)", t: "\u73FE\u6CC1\u5730\u76E4" }), /*#__PURE__*/
+  React.createElement("line", { x1: sx(0), y1: sy(P.exH), x2: sx(total), y2: sy(P.exH), stroke: "var(--t3)", strokeDasharray: "4 4" }), /*#__PURE__*/React.createElement(T, { x: sx(0) + 2, y: sy(P.exH) - 3, c: "var(--t3)", t: "現況地盤 " + P.exH }), /*#__PURE__*/
   React.createElement("line", { x1: sx(0), y1: sy(road), x2: sx(x0), y2: sy(road), stroke: "var(--t2)", strokeWidth: "3" }), /*#__PURE__*/React.createElement(T, { x: sx(0), y: sy(road) + 13, t: "道路 " + road }), /*#__PURE__*/
   React.createElement("line", { x1: sx(x0), y1: sy(road), x2: sx(x1), y2: sy(r.parkEnd), stroke: "var(--ac)", strokeWidth: "3" }), r.retainH > 0 && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("line", { x1: sx(x1), y1: sy(r.parkEnd), x2: sx(x1), y2: sy(r.edge), stroke: "var(--warn)", strokeWidth: "3" }), /*#__PURE__*/React.createElement(T, { x: sx(x1) - 4, y: sy(r.parkEnd) - 4, a: "end", c: "var(--warn)", t: "土留め " + Math.round(r.retainH) })), /*#__PURE__*/React.createElement(T, { x: (sx(x0) + sx(x1)) / 2, y: sy((road + r.parkEnd) / 2) - 6, a: "middle", c: "var(--ac)", t: "駐車場 " + r.slope.toFixed(1) + "%" }), /*#__PURE__*/
-  React.createElement("rect", { x: sx(x1), y: sy(r.slabTop), width: sx(x2) - sx(x1), height: sy(r.GL - P.cutDepth) - sy(r.slabTop), fill: "rgba(148,163,184,.35)" }), /*#__PURE__*/
+  React.createElement("rect", { x: sx(x1), y: sy(r.slabTop), width: sx(x2) - sx(x1), height: sy(r.GL - r.cutAvg) - sy(r.slabTop), fill: "rgba(148,163,184,.35)" }), /*#__PURE__*/
   React.createElement("rect", { x: sx(x1), y: sy(r.fl), width: sx(x2) - sx(x1), height: 4, fill: "var(--warn)" }), /*#__PURE__*/React.createElement(T, { x: sx(x1) + 4, y: sy(r.fl) - 4, c: "var(--warn)", t: "FL " + Math.round(r.fl) + "（" + hpRel(r.fl, road) + "）" }), /*#__PURE__*/
-  React.createElement(T, { x: sx(x1) + 4, y: sy(r.slabTop) + 12, t: "基礎天端GL+" + P.slabUp }), /*#__PURE__*/
+  React.createElement(T, { x: sx(x1) + 4, y: sy(r.slabTop) + 12, t: "スラブ天端GL+" + P.slabUp }), /*#__PURE__*/
+  React.createElement("line", { x1: sx(x1), y1: sy(r.GL + P.riseUp), x2: sx(x2), y2: sy(r.GL + P.riseUp), stroke: "var(--t2)", strokeDasharray: "2 3" }), /*#__PURE__*/React.createElement(T, { x: (sx(x1) + sx(x2)) / 2, y: sy(r.GL + P.riseUp) + 12, a: "middle", t: "立上り天端GL+" + P.riseUp }), /*#__PURE__*/
   React.createElement("line", { x1: sx(x1), y1: sy(r.GL), x2: sx(x2), y2: sy(r.GL), stroke: "var(--ok)", strokeWidth: "1.5", strokeDasharray: "6 3" }), /*#__PURE__*/React.createElement(T, { x: sx(x2) - 4, y: sy(r.GL) - 4, a: "end", c: "var(--ok)", t: "設計GL " + Math.round(r.GL) + "（" + hpRel(r.GL, road) + "）" }), /*#__PURE__*/
   React.createElement("line", { x1: sx(x2), y1: sy(r.edge), x2: sx(total), y2: sy(r.edge), stroke: "var(--ac)", strokeWidth: "2" }),
   nbBk != null && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("line", { x1: sx(x2 + nbW * 0.4), y1: sy(nbBk), x2: sx(total), y2: sy(nbBk), stroke: "var(--t2)", strokeWidth: "3" }), /*#__PURE__*/React.createElement(T, { x: sx(total) - 2, y: sy(nbBk) + 13, a: "end", t: "隣地 " + nbBk })), /*#__PURE__*/
@@ -710,14 +715,14 @@ function HeightPlanner() {
   const near = [-100, -50, 0, 50, 100].map((d) => hpEval(p, cur.GL + d));
   return /*#__PURE__*/React.createElement("div", { className: "fu" }, /*#__PURE__*/
   React.createElement("div", { className: "cd ca" }, /*#__PURE__*/React.createElement("div", { style: { fontSize: 13, fontWeight: 700, marginBottom: 4 } }, "\uD83D\uDCCF \u9AD8\u3055\u8A08\u753B\uFF08\u8A2D\u8A08GL\u306E\u691C\u8A0E\uFF09"), /*#__PURE__*/
-  React.createElement("div", { style: { fontSize: 10, color: "var(--t2)", lineHeight: 1.7 } }, "\u9053\u8DEF\u30FB\u73FE\u6CC1\u5730\u76E4\u30FB\u96A3\u5730\u306E\u9AD8\u3055\u304B\u3089\u3001\u99D0\u8ECA\u5834\u306E\u52FE\u914D\u30FB\u7384\u95A2\u306E\u968E\u6BB5\u30FB\u6B8B\u571F\u30FB\u6392\u6C34\u30FB\u96A3\u5730\u3068\u306E\u6BB5\u5DEE\u3092\u540C\u6642\u306B\u6E80\u305F\u3059\u8A2D\u8A08GL\u3092\u63A2\u3057\u307E\u3059\u3002\u9AD8\u3055\u306F\u3059\u3079\u3066\u57FA\u6E96\u70B9\u304B\u3089\u306Emm\u3067\u5165\u529B\u3057\u307E\u3059\uFF08\u9053\u8DEF\u3092\xB10\u306B\u3059\u308B\u3068\u5206\u304B\u308A\u3084\u3059\u3044\u3067\u3059\uFF09\u3002\u30D9\u30BF\u57FA\u790E\u306E\u5929\u7AEF\u306FGL+", p.slabUp, "\u306A\u306E\u3067\u3001\u5EFA\u7269\u307E\u308F\u308A\u306E\u5730\u76E4\u306F\u305D\u308C\u3088\u308A\u9AD8\u304F\u3057\u307E\u305B\u3093\u3002")), /*#__PURE__*/
+  React.createElement("div", { style: { fontSize: 10, color: "var(--t2)", lineHeight: 1.7 } }, "\u9053\u8DEF\u30FB\u73FE\u6CC1\u5730\u76E4\u30FB\u96A3\u5730\u306E\u9AD8\u3055\u304B\u3089\u3001\u99D0\u8ECA\u5834\u306E\u52FE\u914D\u30FB\u7384\u95A2\u306E\u968E\u6BB5\u30FB\u6B8B\u571F\u30FB\u6392\u6C34\u30FB\u96A3\u5730\u3068\u306E\u6BB5\u5DEE\u3092\u540C\u6642\u306B\u6E80\u305F\u3059\u8A2D\u8A08GL\u3092\u63A2\u3057\u307E\u3059\u3002\u9AD8\u3055\u306F\u3059\u3079\u3066\u57FA\u6E96\u70B9\u304B\u3089\u306Emm\u3067\u5165\u529B\u3057\u307E\u3059\uFF08\u9053\u8DEF\u3092\xB10\u306B\u3059\u308B\u3068\u5206\u304B\u308A\u3084\u3059\u3044\u3067\u3059\uFF09\u3002\u30D9\u30BF\u57FA\u790E\u306E\u30B9\u30E9\u30D6\uFF08\u571F\u9593\u30B3\u30F3\u30AF\u30EA\u30FC\u30C8\uFF09\u5929\u7AEF\u306FGL+", p.slabUp, "\u306A\u306E\u3067\u3001\u5EFA\u7269\u307E\u308F\u308A\u306E\u5730\u76E4\u306F\u305D\u308C\u3088\u308A\u9AD8\u304F\u3057\u307E\u305B\u3093\u3002")), /*#__PURE__*/
   React.createElement("div", { className: "cd" }, /*#__PURE__*/React.createElement("div", { style: { display: "flex", alignItems: "center", marginBottom: open ? 8 : 0 } }, /*#__PURE__*/React.createElement("div", { style: { fontSize: 12, fontWeight: 600, flex: 1 } }, "\uD83D\uDCDD \u6761\u4EF6\u306E\u5165\u529B"), /*#__PURE__*/React.createElement("button", { className: "bt bs", onClick: () => setOpen((o) => !o) }, open ? "🔽 たたむ" : "🔼 ひらく"), /*#__PURE__*/React.createElement("button", { className: "bt bs", style: { marginLeft: 4 }, onClick: () => {if (confirm("入力を標準値に戻しますか？")) {setP({ ...HP_DEF });setGl(null);}} }, "\u21BA \u6A19\u6E96\u5024")),
   open && HP_GROUPS.map(([g, ks]) => /*#__PURE__*/React.createElement("div", { key: g, style: { marginBottom: 10 } }, /*#__PURE__*/React.createElement("div", { style: { fontSize: 11, fontWeight: 600, color: "var(--ac)", marginBottom: 4 } }, g), /*#__PURE__*/
   React.createElement("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(200px,1fr))", gap: 6 } }, ks.map((k) => {const [l, u, h] = HP_LABEL[k];if (k === "parkRetain") return /*#__PURE__*/React.createElement("label", { key: k, style: { fontSize: 10, color: "var(--t2)", display: "flex", gap: 6, alignItems: "flex-start" }, title: h }, /*#__PURE__*/React.createElement("input", { type: "checkbox", checked: !!+p[k], onChange: (e) => set(k, e.target.checked ? 1 : 0), style: { marginTop: 2 } }), /*#__PURE__*/React.createElement("span", null, l, /*#__PURE__*/React.createElement("div", { style: { fontSize: 9, color: "var(--t3)", marginTop: 1 } }, h)));return /*#__PURE__*/React.createElement("label", { key: k, style: { fontSize: 10, color: "var(--t2)" }, title: h }, l, /*#__PURE__*/React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 4, marginTop: 2 } }, /*#__PURE__*/React.createElement("input", { className: "ip", type: "number", inputMode: "decimal", value: p[k], placeholder: k.startsWith("nb") ? "不明なら空欄" : "", onChange: (e) => set(k, e.target.value), style: { padding: "5px 8px" } }), /*#__PURE__*/React.createElement("span", { style: { fontSize: 9, color: "var(--t3)", whiteSpace: "nowrap" } }, u)), h && /*#__PURE__*/React.createElement("div", { style: { fontSize: 9, color: "var(--t3)", marginTop: 1 } }, h));}))))
   ), /*#__PURE__*/
   React.createElement("div", { className: "cd " + (cur.ng ? "cn" : cur.warn ? "ck" : "co") }, /*#__PURE__*/
   React.createElement("div", { style: { display: "flex", flexWrap: "wrap", alignItems: "baseline", gap: 8, marginBottom: 6 } }, /*#__PURE__*/React.createElement("div", { style: { fontSize: 11, color: "var(--t2)" } }, gl == null ? "おすすめの設計GL" : "手で決めた設計GL"), /*#__PURE__*/React.createElement("div", { style: { fontSize: 22, fontWeight: 800 } }, Math.round(cur.GL), /*#__PURE__*/React.createElement("span", { style: { fontSize: 11, fontWeight: 500, color: "var(--t2)" } }, " mm\uFF08", hpRel(cur.GL, road), "\uFF09")), /*#__PURE__*/
-  React.createElement("div", { style: { fontSize: 10, color: "var(--t2)" } }, "FL ", Math.round(cur.fl), "\u30FB\u30DD\u30FC\u30C1 ", Math.round(cur.porch), "\u30FB\u57FA\u790E\u5929\u7AEF ", Math.round(cur.slabTop))), /*#__PURE__*/
+  React.createElement("div", { style: { fontSize: 10, color: "var(--t2)" } }, "FL ", Math.round(cur.fl), "\u30FB\u30DD\u30FC\u30C1 ", Math.round(cur.porch), "\u30FB\u57FA\u790E\u7ACB\u4E0A\u308A ", Math.round(cur.GL + cur.P.riseUp), "\u30FB\u30B9\u30E9\u30D6\u5929\u7AEF ", Math.round(cur.slabTop))), /*#__PURE__*/
   React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 6, marginBottom: 8 } }, /*#__PURE__*/React.createElement("span", { style: { fontSize: 10, color: "var(--t3)" } }, "GL\u3092\u8ABF\u6574"), /*#__PURE__*/React.createElement("input", { type: "range", min: Math.round(road - 500), max: Math.round(road + 1500), step: "10", value: cur.GL, onChange: (e) => setGl(+e.target.value), style: { flex: 1 } }), /*#__PURE__*/React.createElement("input", { className: "ip", type: "number", step: "10", value: Math.round(cur.GL), onChange: (e) => setGl(+e.target.value), style: { width: 90, padding: "4px 6px" } }), gl != null && /*#__PURE__*/React.createElement("button", { className: "bt bs", onClick: () => setGl(null) }, "\u304A\u3059\u3059\u3081\u306B\u623B\u3059")), /*#__PURE__*/
   React.createElement("div", { style: { fontSize: 10, color: "var(--t3)", marginBottom: 8 } }, "\u53C2\u8003\uFF1A\u6B8B\u571F\u304C\u4E00\u756A\u5C11\u306A\u3044GL\u306F ", Math.round(plan.zero.GL), "\uFF08", hpRel(plan.zero.GL, road), "\u3001", plan.zero.net >= 0 ? "残土" : "不足", Math.abs(plan.zero.net).toFixed(1), "\u33A5\uFF09"),
   cur.items.map((it, i) => /*#__PURE__*/React.createElement("div", { key: i, className: "ri " + it.st }, /*#__PURE__*/React.createElement("div", { className: "si " + it.st }, ic[it.st]), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", { style: { fontSize: 11, fontWeight: 600 } }, it.label), /*#__PURE__*/React.createElement("div", { style: { fontSize: 10, color: "var(--t2)", lineHeight: 1.6 } }, it.detail))))

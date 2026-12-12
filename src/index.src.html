@@ -591,22 +591,25 @@ const saveProgressLocal=(st,p)=>saveLS("ck_progress_"+st,p);
 
 // ===== v19 高さ計画（設計GLの検討）: 道路・現況・隣地の高さから設計GLを探し、駐車場勾配・玄関階段・残土・排水・隣地との段差を判定 =====
 // 高さはすべて「基準点（BM）からのmm」。既定では道路境界（敷地の入口）の道路高さを±0とする。
-const HP_DEF={roadH:0,exH:300,nbL:"",nbR:"",nbB:"",slabUp:50,edgeUp:0,flUp:550,porchUp:350,cutDepth:250,areaB:70,areaE:80,parkLen:6,parkMin:1,parkMax:5,parkRetain:1,entLen:3,riserMax:180,riserPref:160,tread:300,walkMax:8,sewInv:-800,sewLen:15,sewSlope:1,sewStart:300,roadMargin:100};
+const HP_DEF={roadH:0,exH:300,nbL:"",nbR:"",nbB:"",slabUp:50,riseUp:450,edgeUp:0,flUp:550,porchUp:350,slabCut:200,footCut:400,perim:34,footW:0.5,areaB:70,areaE:80,parkLen:6,parkMin:1,parkMax:5,parkRetain:1,entLen:3,riserMax:180,riserPref:160,tread:300,walkMax:8,sewInv:-800,sewLen:15,sewSlope:1,sewStart:300,roadMargin:100};
 const HP_LABEL={
  roadH:["道路高さ（敷地入口の道路境界）","mm","基準点からの高さ。道路を基準にするなら0"],
  exH:["現況地盤の高さ（建物位置の平均）","mm","いまの地面の高さ。土量の計算に使います"],
  nbL:["隣地の高さ（左）","mm","空欄なら判定しません"],nbR:["隣地の高さ（右）","mm","空欄なら判定しません"],nbB:["隣地の高さ（奥）","mm","空欄なら判定しません"],
- slabUp:["ベタ基礎コンクリート天端","GL+mm","標準はGL+50"],
- edgeUp:["建物まわりの仕上げ地盤","GL+mm","駐車場の奥・犬走りの高さ。基礎天端より高くできません"],
+ slabUp:["ベタ基礎スラブ（土間コンクリート）天端","GL+mm","標準GL+50（基礎断面図）"],
+ riseUp:["基礎立上り天端","GL+mm","標準GL+450（外周F6700・内周F6550）"],
+ edgeUp:["建物まわりの仕上げ地盤","GL+mm","駐車場の奥・犬走りの高さ。スラブ天端より高くできません"],
  flUp:["1階床高（FL）","GL+mm",""],porchUp:["玄関ポーチ天端","GL+mm",""],
- cutDepth:["根切り底の平均深さ","GL−mm","砕石の下まで"],
+ slabCut:["スラブ下の根切り深さ","GL−mm","標準GL−200（スラブ下端GL−100＋砕石100）"],
+ footCut:["外周基礎の根切り深さ","GL−mm","標準GL−400（底盤下端GL−250＋捨てコン50＋砕石100）"],
+ perim:["外周基礎の長さ","m","建物外周の長さ"],footW:["外周基礎の根切り幅","m","底盤300＋余掘り"],
  areaB:["根切りする面積（建物）","㎡",""],areaE:["造成する外構の面積","㎡","駐車場・庭など"],
  parkLen:["駐車場の奥行（道路境界→建物際）","m",""],parkMin:["駐車場勾配の下限","%","水が流れる最小（目安1%）"],parkMax:["駐車場勾配の上限","%","車の出入り・乗り降りの目安（5%前後）"],
  parkRetain:["駐車場の奥に土留め（段差）を設けてよい","","敷地が高いとき、駐車場を掘り下げて建物際との差を土留めと階段で処理する"],
  entLen:["道路境界から玄関ポーチまで","m","階段・スロープを置ける長さ"],riserMax:["階段の蹴上の上限","mm",""],riserPref:["階段の蹴上の目標","mm","これ以下なら楽に上れる"],tread:["階段の踏面","mm",""],walkMax:["アプローチをスロープにできる勾配","%","1/12＝約8%"],
  sewInv:["公共桝（最終桝）の管底高さ","mm","基準点からの高さ（下はマイナス）"],sewLen:["一番遠い宅内桝から公共桝まで","m",""],sewSlope:["排水管の勾配","%","VU100なら1%以上"],sewStart:["起点桝の管底の深さ","GL−mm","土かぶりを含む"],
  roadMargin:["道路より上げたい最小の高さ","mm","道路からの雨水の流れ込み防止"]};
-const HP_GROUPS=[["🛣 道路・敷地・隣地",["roadH","exH","nbL","nbR","nbB","roadMargin"]],["🏠 建物・基礎",["slabUp","edgeUp","flUp","porchUp","cutDepth","areaB","areaE"]],["🚗 駐車場",["parkLen","parkMin","parkMax","parkRetain"]],["🚪 玄関アプローチ",["entLen","riserMax","riserPref","tread","walkMax"]],["💧 排水（汚水・雑排水）",["sewInv","sewLen","sewSlope","sewStart"]]];
+const HP_GROUPS=[["🛣 道路・敷地・隣地",["roadH","exH","nbL","nbR","nbB","roadMargin"]],["🏠 建物・基礎",["slabUp","riseUp","edgeUp","flUp","porchUp","slabCut","footCut","perim","footW","areaB","areaE"]],["🚗 駐車場",["parkLen","parkMin","parkMax","parkRetain"]],["🚪 玄関アプローチ",["entLen","riserMax","riserPref","tread","walkMax"]],["💧 排水（汚水・雑排水）",["sewInv","sewLen","sewSlope","sewStart"]]];
 const hpNum=v=>{const n=parseFloat(v);return isFinite(n)?n:null;};
 const hpRel=(h,road)=>"道路"+(h-road>=0?"+":"−")+Math.abs(Math.round(h-road));
 // 1つの設計GLについて全項目を判定
@@ -614,9 +617,9 @@ function hpEval(p,GL){
  const P={};for(const k in HP_DEF)P[k]=k.startsWith("nb")?hpNum(p[k]):(hpNum(p[k])??HP_DEF[k]);
  const items=[],tips=[];const add=(st,label,detail,tip)=>{items.push({st,label,detail});if(tip&&st!=="ok")tips.push(tip);};
  const road=P.roadH,edge=GL+P.edgeUp,slabTop=GL+P.slabUp,porch=GL+P.porchUp;
- // ① 建物まわりの地盤は基礎天端より高くできない
- if(P.edgeUp>P.slabUp)add("ng","建物まわりの地盤と基礎天端",`仕上げ地盤GL+${P.edgeUp}が基礎天端GL+${P.slabUp}より高い`,"建物まわりの仕上げ地盤を基礎天端（GL+"+P.slabUp+"）以下に下げる");
- else add("ok","建物まわりの地盤と基礎天端",`仕上げ地盤GL+${P.edgeUp} ≦ 基礎天端GL+${P.slabUp}（差${P.slabUp-P.edgeUp}mm）`);
+ // ① 建物まわりの地盤はスラブ天端より高くできない
+ if(P.edgeUp>P.slabUp)add("ng","建物まわりの地盤とスラブ天端",`仕上げ地盤GL+${P.edgeUp}がスラブ天端GL+${P.slabUp}より高い`,"建物まわりの仕上げ地盤をスラブ天端（GL+"+P.slabUp+"）以下に下げる");
+ else add("ok","建物まわりの地盤とスラブ天端",`仕上げ地盤GL+${P.edgeUp} ≦ スラブ天端GL+${P.slabUp}（差${P.slabUp-P.edgeUp}mm）`);
  // ② 道路との高さ関係（雨水の流れ込み）
  const dRoad=edge-road;
  if(dRoad<0)add("ng","道路との高さ",`建物際の地盤が道路より${-Math.round(dRoad)}mm低い。道路の雨水が敷地・建物側へ流れ込む`,"GLを上げる、または道路境界にグレーチング側溝を入れて雨水を受ける");
@@ -647,11 +650,12 @@ function hpEval(p,GL){
    else if(fits(nMin)){steps=nMin;riser=rise/nMin;add("warn","玄関アプローチ",`階段${nMin}段（蹴上${Math.round(riser)}mm）。目標の蹴上${P.riserPref}mm以下にするには${nPref}段必要だが、長さが足りない`,`ポーチを建物側へ入れ込むか、ポーチ前を1段分広げて${nPref}段にすると蹴上${Math.round(rise/nPref)}mmになる`);}
    else{steps=nMin;riser=rise/nMin;add("ng","玄関アプローチ",`${Math.round(rise)}mm上がるのに${nMin}段（踏面計${(nMin-1)*P.tread}mm）必要だが、${P.entLen}mしかない`,"GLを下げる、アプローチを横向き・L字に回して長さを取る、または玄関の位置を見直す");}}}
  // ⑤ 土量（残土・搬入）
- const ex=P.exH,bottom=GL-P.cutDepth;
+ const cutAvg=P.slabCut+(P.areaB>0?P.perim*P.footW*Math.max(0,P.footCut-P.slabCut)/P.areaB:0);
+ const ex=P.exH,bottom=GL-cutAvg;
  const cutB=P.areaB*Math.max(0,ex-bottom)/1000,fillB=P.areaB*Math.max(0,bottom-ex)/1000;
  const cutE=P.areaE*Math.max(0,ex-edge)/1000,fillE=P.areaE*Math.max(0,edge-ex)/1000;
  const net=cutB+cutE-fillB-fillE;// ＋は残土（搬出）、−は土が足りない（搬入）
- const soilTxt=(net>=0?"残土 約"+net.toFixed(1)+"㎥（ほぐし後 約"+(net*1.25).toFixed(1)+"㎥）":"盛土が約"+(-net).toFixed(1)+"㎥不足（搬入）")+`／根切り${(cutB).toFixed(1)}㎥・外構の切土${cutE.toFixed(1)}㎥・盛土${(fillB+fillE).toFixed(1)}㎥`;
+ const soilTxt=(net>=0?"残土 約"+net.toFixed(1)+"㎥（ほぐし後 約"+(net*1.25).toFixed(1)+"㎥）":"盛土が約"+(-net).toFixed(1)+"㎥不足（搬入）")+`／根切り${(cutB).toFixed(1)}㎥（平均GL−${Math.round(cutAvg)}）・外構の切土${cutE.toFixed(1)}㎥・盛土${(fillB+fillE).toFixed(1)}㎥`;
  const soilLim=Math.max(5,(P.areaB+P.areaE)*0.1);
  if(Math.abs(net)<=soilLim)add("ok","土量（残土・搬入）",soilTxt);
  else add("warn","土量（残土・搬入）",soilTxt,net>0?"GLを上げると根切りの残土を敷地内の盛土に回せて、搬出が減る":"GLを下げると搬入する盛土が減る");
@@ -670,7 +674,7 @@ function hpEval(p,GL){
  const ng=items.filter(i=>i.st==="ng").length,warn=items.filter(i=>i.st==="warn").length;
  // 推奨GLを選ぶための点数（小さいほど良い）
  const score=ng*1000+warn*100+Math.abs(net)*4+retainH*0.15+Math.abs(slope-Math.min(Math.max(2,P.parkMin),P.parkMax))*8+(riser>P.riserPref?(riser-P.riserPref)*0.5:0);
- return{GL,edge,slabTop,fl:GL+P.flUp,porch,slope,parkEnd,retainH,steps,riser,net,sewMargin,items,tips,ng,warn,score,P};
+ return{GL,cutAvg,edge,slabTop,fl:GL+P.flUp,porch,slope,parkEnd,retainH,steps,riser,net,sewMargin,items,tips,ng,warn,score,P};
 }
 function hpPlan(p){
  const P={};for(const k in HP_DEF)P[k]=hpNum(p[k])??HP_DEF[k];
@@ -681,17 +685,18 @@ function hpPlan(p){
 }
 function HeightSection({r}){
  const P=r.P,W=640,H=230,road=P.roadH,parkW=P.parkLen*1000,bldW=8000,nbW=1500;
- const total=nbW+parkW+bldW+nbW;const hs=[road,r.edge,r.fl,P.exH,r.GL-P.cutDepth,P.sewInv,...[P.nbL,P.nbR,P.nbB].filter(v=>v!=null)];
+ const total=nbW+parkW+bldW+nbW;const hs=[road,r.edge,r.fl,P.exH,r.GL-r.cutAvg,P.sewInv,...[P.nbL,P.nbR,P.nbB].filter(v=>v!=null)];
  const top=Math.max(...hs,r.fl)+400,bot=Math.min(...hs)-200;const sx=x=>20+(x/total)*(W-40),sy=h=>15+(top-h)/(top-bot)*(H-40);
  const x0=nbW,x1=nbW+parkW,x2=x1+bldW;const nbF=P.nbL??P.nbB,nbBk=P.nbB??P.nbR;
  const T=({x,y,c,t,a})=><text x={x} y={y} fontSize="10" fill={c||"var(--t2)"} textAnchor={a||"start"}>{t}</text>;
  return <div style={{overflowX:"auto"}}><svg viewBox={`0 0 ${W} ${H}`} style={{width:"100%",minWidth:600,height:"auto",background:"rgba(15,23,42,.25)",borderRadius:8}}>
-  <line x1={sx(0)} y1={sy(P.exH)} x2={sx(total)} y2={sy(P.exH)} stroke="var(--t3)" strokeDasharray="4 4"/><T x={sx(total)-2} y={sy(P.exH)-3} a="end" c="var(--t3)" t="現況地盤"/>
+  <line x1={sx(0)} y1={sy(P.exH)} x2={sx(total)} y2={sy(P.exH)} stroke="var(--t3)" strokeDasharray="4 4"/><T x={sx(0)+2} y={sy(P.exH)-3} c="var(--t3)" t={"現況地盤 "+P.exH}/>
   <line x1={sx(0)} y1={sy(road)} x2={sx(x0)} y2={sy(road)} stroke="var(--t2)" strokeWidth="3"/><T x={sx(0)} y={sy(road)+13} t={"道路 "+road}/>
   <line x1={sx(x0)} y1={sy(road)} x2={sx(x1)} y2={sy(r.parkEnd)} stroke="var(--ac)" strokeWidth="3"/>{r.retainH>0&&<><line x1={sx(x1)} y1={sy(r.parkEnd)} x2={sx(x1)} y2={sy(r.edge)} stroke="var(--warn)" strokeWidth="3"/><T x={sx(x1)-4} y={sy(r.parkEnd)-4} a="end" c="var(--warn)" t={"土留め "+Math.round(r.retainH)}/></>}<T x={(sx(x0)+sx(x1))/2} y={sy((road+r.parkEnd)/2)-6} a="middle" c="var(--ac)" t={"駐車場 "+r.slope.toFixed(1)+"%"}/>
-  <rect x={sx(x1)} y={sy(r.slabTop)} width={sx(x2)-sx(x1)} height={sy(r.GL-P.cutDepth)-sy(r.slabTop)} fill="rgba(148,163,184,.35)"/>
+  <rect x={sx(x1)} y={sy(r.slabTop)} width={sx(x2)-sx(x1)} height={sy(r.GL-r.cutAvg)-sy(r.slabTop)} fill="rgba(148,163,184,.35)"/>
   <rect x={sx(x1)} y={sy(r.fl)} width={sx(x2)-sx(x1)} height={4} fill="var(--warn)"/><T x={sx(x1)+4} y={sy(r.fl)-4} c="var(--warn)" t={"FL "+Math.round(r.fl)+"（"+hpRel(r.fl,road)+"）"}/>
-  <T x={sx(x1)+4} y={sy(r.slabTop)+12} t={"基礎天端GL+"+P.slabUp}/>
+  <T x={sx(x1)+4} y={sy(r.slabTop)+12} t={"スラブ天端GL+"+P.slabUp}/>
+  <line x1={sx(x1)} y1={sy(r.GL+P.riseUp)} x2={sx(x2)} y2={sy(r.GL+P.riseUp)} stroke="var(--t2)" strokeDasharray="2 3"/><T x={(sx(x1)+sx(x2))/2} y={sy(r.GL+P.riseUp)+12} a="middle" t={"立上り天端GL+"+P.riseUp}/>
   <line x1={sx(x1)} y1={sy(r.GL)} x2={sx(x2)} y2={sy(r.GL)} stroke="var(--ok)" strokeWidth="1.5" strokeDasharray="6 3"/><T x={sx(x2)-4} y={sy(r.GL)-4} a="end" c="var(--ok)" t={"設計GL "+Math.round(r.GL)+"（"+hpRel(r.GL,road)+"）"}/>
   <line x1={sx(x2)} y1={sy(r.edge)} x2={sx(total)} y2={sy(r.edge)} stroke="var(--ac)" strokeWidth="2"/>
   {nbBk!=null&&<><line x1={sx(x2+nbW*0.4)} y1={sy(nbBk)} x2={sx(total)} y2={sy(nbBk)} stroke="var(--t2)" strokeWidth="3"/><T x={sx(total)-2} y={sy(nbBk)+13} a="end" t={"隣地 "+nbBk}/></>}
@@ -709,14 +714,14 @@ function HeightPlanner(){
  const near=[-100,-50,0,50,100].map(d=>hpEval(p,cur.GL+d));
  return <div className="fu">
   <div className="cd ca"><div style={{fontSize:13,fontWeight:700,marginBottom:4}}>📏 高さ計画（設計GLの検討）</div>
-   <div style={{fontSize:10,color:"var(--t2)",lineHeight:1.7}}>道路・現況地盤・隣地の高さから、駐車場の勾配・玄関の階段・残土・排水・隣地との段差を同時に満たす設計GLを探します。高さはすべて基準点からのmmで入力します（道路を±0にすると分かりやすいです）。ベタ基礎の天端はGL+{p.slabUp}なので、建物まわりの地盤はそれより高くしません。</div></div>
+   <div style={{fontSize:10,color:"var(--t2)",lineHeight:1.7}}>道路・現況地盤・隣地の高さから、駐車場の勾配・玄関の階段・残土・排水・隣地との段差を同時に満たす設計GLを探します。高さはすべて基準点からのmmで入力します（道路を±0にすると分かりやすいです）。ベタ基礎のスラブ（土間コンクリート）天端はGL+{p.slabUp}なので、建物まわりの地盤はそれより高くしません。</div></div>
   <div className="cd"><div style={{display:"flex",alignItems:"center",marginBottom:open?8:0}}><div style={{fontSize:12,fontWeight:600,flex:1}}>📝 条件の入力</div><button className="bt bs" onClick={()=>setOpen(o=>!o)}>{open?"🔽 たたむ":"🔼 ひらく"}</button><button className="bt bs" style={{marginLeft:4}} onClick={()=>{if(confirm("入力を標準値に戻しますか？")){setP({...HP_DEF});setGl(null);}}}>↺ 標準値</button></div>
    {open&&HP_GROUPS.map(([g,ks])=><div key={g} style={{marginBottom:10}}><div style={{fontSize:11,fontWeight:600,color:"var(--ac)",marginBottom:4}}>{g}</div>
     <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(200px,1fr))",gap:6}}>{ks.map(k=>{const[l,u,h]=HP_LABEL[k];if(k==="parkRetain")return <label key={k} style={{fontSize:10,color:"var(--t2)",display:"flex",gap:6,alignItems:"flex-start"}} title={h}><input type="checkbox" checked={!!+p[k]} onChange={e=>set(k,e.target.checked?1:0)} style={{marginTop:2}}/><span>{l}<div style={{fontSize:9,color:"var(--t3)",marginTop:1}}>{h}</div></span></label>;return <label key={k} style={{fontSize:10,color:"var(--t2)"}} title={h}>{l}<div style={{display:"flex",alignItems:"center",gap:4,marginTop:2}}><input className="ip" type="number" inputMode="decimal" value={p[k]} placeholder={k.startsWith("nb")?"不明なら空欄":""} onChange={e=>set(k,e.target.value)} style={{padding:"5px 8px"}}/><span style={{fontSize:9,color:"var(--t3)",whiteSpace:"nowrap"}}>{u}</span></div>{h&&<div style={{fontSize:9,color:"var(--t3)",marginTop:1}}>{h}</div>}</label>})}</div></div>)}
   </div>
   <div className={"cd "+(cur.ng?"cn":cur.warn?"ck":"co")}>
    <div style={{display:"flex",flexWrap:"wrap",alignItems:"baseline",gap:8,marginBottom:6}}><div style={{fontSize:11,color:"var(--t2)"}}>{gl==null?"おすすめの設計GL":"手で決めた設計GL"}</div><div style={{fontSize:22,fontWeight:800}}>{Math.round(cur.GL)}<span style={{fontSize:11,fontWeight:500,color:"var(--t2)"}}> mm（{hpRel(cur.GL,road)}）</span></div>
-    <div style={{fontSize:10,color:"var(--t2)"}}>FL {Math.round(cur.fl)}・ポーチ {Math.round(cur.porch)}・基礎天端 {Math.round(cur.slabTop)}</div></div>
+    <div style={{fontSize:10,color:"var(--t2)"}}>FL {Math.round(cur.fl)}・ポーチ {Math.round(cur.porch)}・基礎立上り {Math.round(cur.GL+cur.P.riseUp)}・スラブ天端 {Math.round(cur.slabTop)}</div></div>
    <div style={{display:"flex",alignItems:"center",gap:6,marginBottom:8}}><span style={{fontSize:10,color:"var(--t3)"}}>GLを調整</span><input type="range" min={Math.round(road-500)} max={Math.round(road+1500)} step="10" value={cur.GL} onChange={e=>setGl(+e.target.value)} style={{flex:1}}/><input className="ip" type="number" step="10" value={Math.round(cur.GL)} onChange={e=>setGl(+e.target.value)} style={{width:90,padding:"4px 6px"}}/>{gl!=null&&<button className="bt bs" onClick={()=>setGl(null)}>おすすめに戻す</button>}</div>
    <div style={{fontSize:10,color:"var(--t3)",marginBottom:8}}>参考：残土が一番少ないGLは {Math.round(plan.zero.GL)}（{hpRel(plan.zero.GL,road)}、{plan.zero.net>=0?"残土":"不足"}{Math.abs(plan.zero.net).toFixed(1)}㎥）</div>
    {cur.items.map((it,i)=><div key={i} className={"ri "+it.st}><div className={"si "+it.st}>{ic[it.st]}</div><div><div style={{fontSize:11,fontWeight:600}}>{it.label}</div><div style={{fontSize:10,color:"var(--t2)",lineHeight:1.6}}>{it.detail}</div></div></div>)}
